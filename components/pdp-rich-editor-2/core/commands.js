@@ -141,9 +141,10 @@ function applyMarkRangeToRuns(runs, fromInner, toInner, mark, forceOn) {
 
 function applyMarkRangeToBlock(block, fromInner, toInner, mark, forceOn) {
   if (hasInlineContent(block)) {
+    const newContent = applyMarkRangeToRuns(block.content, fromInner, toInner, mark, forceOn);
     return {
       ...block,
-      content: applyMarkRangeToRuns(block.content, fromInner, toInner, mark, forceOn),
+      content: newContent,
     };
   }
 
@@ -406,15 +407,24 @@ export function setHighlight(doc, selection, hex) {
 
   const color = String(hex || "").trim();
   const shouldRemove = !color || color === "__none__";
+  
+  console.log("[setHighlight] color:", color, "shouldRemove:", shouldRemove);
+  
   if (!shouldRemove && !/^#[0-9a-fA-F]{6}$/.test(color) && !/^#[0-9a-fA-F]{3}$/.test(color)) {
+    console.log("[setHighlight] Color validation failed, returning early");
     return { doc: next, selection: sel };
   }
 
-  if (sel.from === sel.to) return { doc: next, selection: sel };
+  if (sel.from === sel.to) {
+    console.log("[setHighlight] Selection is collapsed, returning early");
+    return { doc: next, selection: sel };
+  }
 
-  mapSelectedBlocks(next, sel, (block, _bi, fromInner, toInner) => (
-    applyMarkRangeToBlock(block, fromInner, toInner, { type: "background", value: color }, !shouldRemove)
-  ));
+  console.log("[setHighlight] Applying mark to blocks");
+  mapSelectedBlocks(next, sel, (block, _bi, fromInner, toInner) => {
+    console.log("[setHighlight] Block:", block.type, "fromInner:", fromInner, "toInner:", toInner);
+    return applyMarkRangeToBlock(block, fromInner, toInner, { type: "background", value: color }, !shouldRemove);
+  });
 
   return { doc: next, selection: sel };
 }
@@ -473,7 +483,17 @@ export function setBlockType(doc, selection, type, level) {
     const b = next.content[bi];
     if (!b || !hasInlineContent(b)) continue;
 
+    const cleanedAttrs = b.attrs && typeof b.attrs === "object"
+      ? { ...b.attrs }
+      : undefined;
+    if (cleanedAttrs && Object.prototype.hasOwnProperty.call(cleanedAttrs, "semanticRole")) {
+      delete cleanedAttrs.semanticRole;
+    }
+
     const base = {
+      id: b.id,
+      semanticRole: undefined,
+      attrs: cleanedAttrs,
       align: b.align || "left",
       indent: Number.isFinite(b.indent) ? b.indent : 0,
       content: b.content,
@@ -489,11 +509,43 @@ export function setBlockType(doc, selection, type, level) {
     if (type === "code") {
       next.content[bi] = {
         type: "code",
+        id: b.id,
+        attrs: cleanedAttrs,
         align: "left",
         indent: 0,
         content: b.content,
       };
     }
+  }
+
+  return { doc: next, selection: sel };
+}
+
+export function setSemanticRole(doc, selection, role) {
+  const d = normalizeDoc(doc);
+  const sel = ensureSelection(selection);
+  const next = cloneDoc(d);
+  const start = splitDocAtTextOffset(next, sel.from, false);
+  const end = splitDocAtTextOffset(next, sel.to, true);
+
+  for (let bi = start.blockIndex; bi <= end.blockIndex; bi++) {
+    const block = next.content[bi];
+    if (!block || !Array.isArray(block.content)) continue;
+
+    const attrs = block.attrs && typeof block.attrs === "object"
+      ? { ...block.attrs }
+      : undefined;
+    if (attrs && Object.prototype.hasOwnProperty.call(attrs, "semanticRole")) {
+      delete attrs.semanticRole;
+    }
+
+    const { level: _level, list: _list, ...rest } = block;
+    next.content[bi] = {
+      ...rest,
+      type: "p",
+      semanticRole: role || undefined,
+      attrs,
+    };
   }
 
   return { doc: next, selection: sel };
@@ -511,7 +563,24 @@ export function setAlign(doc, selection, align) {
 
   for (let bi = start.blockIndex; bi <= end.blockIndex; bi++) {
     const block = next.content[bi];
-    if (!block || block.type === "table") continue;
+    if (!block) continue;
+
+    if (block.type === "table") {
+      const fromInner = bi === start.blockIndex ? start.innerOffset : 0;
+      const toInner = bi === end.blockIndex ? end.innerOffset : Number.MAX_SAFE_INTEGER;
+      walkTableCells(block, ({ cell, start: cellStart, end: cellEnd }) => {
+        const overlapA = Math.max(fromInner, cellStart);
+        const overlapB = Math.min(toInner, cellEnd);
+        // If caret is in cell (fromInner === toInner && fromInner >= cellStart && fromInner <= cellEnd) or range overlaps
+        const isCaretInCell = fromInner === toInner && fromInner >= cellStart && fromInner <= cellEnd;
+        if (overlapB > overlapA || isCaretInCell) {
+          if (!cell.attrs) cell.attrs = {};
+          cell.attrs.textAlign = a;
+        }
+      });
+      continue;
+    }
+
     block.align = a;
   }
 
@@ -543,6 +612,8 @@ export function toggleList(doc, selection, listType) {
 
     if (allSame) {
       next.content[bi] = {
+        ...(b.id ? { id: b.id } : {}),
+        ...(b.semanticRole ? { semanticRole: b.semanticRole } : {}),
         type: "p",
         align: b.align || "left",
         indent: Number.isFinite(b.indent) ? b.indent : 0,
@@ -550,6 +621,8 @@ export function toggleList(doc, selection, listType) {
       };
     } else {
       next.content[bi] = {
+        ...(b.id ? { id: b.id } : {}),
+        ...(b.semanticRole ? { semanticRole: b.semanticRole } : {}),
         type: "li",
         list: lt,
         indent: 0,
@@ -580,16 +653,39 @@ export function indentList(doc, selection, delta) {
   return { doc: next, selection: sel };
 }
 
-export function insertTable(doc, selection, rows = 2, cols = 2) {
+export function insertTable(doc, selection, rows = 2, cols = 2, options = {}) {
   const d = normalizeDoc(doc);
   const sel = ensureSelection(selection);
   const next = cloneDoc(d);
 
-  const numRows = typeof rows === "number" && Number.isFinite(rows) ? Math.max(1, rows) : 2;
-  const numCols = typeof cols === "number" && Number.isFinite(cols) ? Math.max(1, cols) : 2;
+  let opts = {};
+  if (typeof rows === "object" && rows !== null) {
+    opts = rows;
+  } else {
+    opts = {
+      rows: typeof rows === "number" && Number.isFinite(rows) ? Math.max(1, rows) : 2,
+      columns: typeof cols === "number" && Number.isFinite(cols) ? Math.max(1, cols) : 2,
+      ...options,
+    };
+  }
+
+  const numRows = typeof opts.rows === "number" && Number.isFinite(opts.rows) ? Math.max(1, opts.rows) : 2;
+  const numCols = typeof (opts.cols ?? opts.columns) === "number" && Number.isFinite(opts.cols ?? opts.columns)
+    ? Math.max(1, opts.cols ?? opts.columns)
+    : 2;
 
   const start = splitDocAtTextOffset(next, sel.from);
-  const tableBlock = createTable({ rows: numRows, columns: numCols, headerRow: false });
+  const tableBlock = createTable({
+    rows: numRows,
+    columns: numCols,
+    headerRow: !!opts.headerRow,
+    headerTitles: Array.isArray(opts.headerTitles) ? opts.headerTitles : [],
+    theme: opts.theme || "plain",
+    headerColor: opts.headerColor || null,
+    alignment: opts.tableAlign || opts.alignment || "left",
+    textAlign: opts.textAlign || "left",
+    verticalAlign: opts.verticalAlign || "top",
+  });
 
   const insertIndex = Math.min(start.blockIndex + 1, next.content.length);
   next.content.splice(insertIndex, 0, tableBlock);
@@ -641,7 +737,7 @@ export function insertImage(doc, selection, image) {
     alt: String(image.alt || ""),
     title: String(image.title || ""),
     caption: String(image.caption || ""),
-    width: Number(image.width) || 600,
+    width: Math.max(780, Number(image.width) || 780),
     height: Number(image.height) || null,
     align: image.align || "center",
     wrap: image.wrap || "break-text",

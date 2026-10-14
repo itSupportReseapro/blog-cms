@@ -2,13 +2,16 @@
 "use client";
 import "./RichEditor.css";
 import React, { useEffect, useRef, useState } from "react";
-import { defaultDoc, docToPlainText, docToIndexedText, inlineNodeIndexLength } from "./core/core";
+import { defaultDoc, docToPlainText, docToIndexedText, inlineNodeIndexLength, splitDocAtTextOffset, cloneDoc, normalizeDoc } from "./core/core";
 import { getSelectionOffsets, setSelectionOffsets, getRangeRectSafe } from "./utils/selection-dom";
+import { getLinkRangeAtPos } from "./utils/helpers";
+import { parseTabularText, generateTabularHTML } from "./table/tableClipboard";
 
 import {
   indentBlock,
   toggleInlineMark,
   setBlockType,
+  setSemanticRole,
   toggleList,
   setLink,
   unsetLink,
@@ -33,6 +36,10 @@ import {
   deleteTable as txDeleteTable,
   setTableTheme as txSetTableTheme,
   setTableHeaderColor as txSetTableHeaderColor,
+  setTableCellAlignment as txSetTableCellAlignment,
+  setTableRowAlignment as txSetTableRowAlignment,
+  setTableColumnAlignment as txSetTableColumnAlignment,
+  setEntireTableAlignment as txSetEntireTableAlignment,
   mergeTableCells as txMergeTableCells,
   splitTableCell as txSplitTableCell,
 } from "./table/tableCommands";
@@ -51,6 +58,21 @@ import SymbolPopup from "./components/modals/SymbolPopup";
 import ColorPickerPopup from "./components/modals/ColorPickerPopup";
 import Editor from "./components/Editor";
 import EditorFooter from "./components/EditorFooter";
+import { CellAlignGridIcon } from "./components/icons";
+import { uploadCmsAsset } from "@/services/cms.service";
+
+async function defaultUploadImage(file) {
+  const result = await uploadCmsAsset(file);
+  const resolvedUrl = result?.url || result?.rawUrl;
+  if (!resolvedUrl) {
+    throw new Error("Upload succeeded but no image URL was returned.");
+  }
+  return {
+    src: resolvedUrl,
+    url: resolvedUrl,
+    width: 780,
+  };
+}
 
 function countWords(doc) {
   const plainText = docToPlainText(doc);
@@ -83,6 +105,317 @@ function normalizePx(value, fallback = "16px") {
 
 function clamp(n, min, max) {
   return Math.max(min, Math.min(max, n));
+}
+
+function getPasteTableHTML(htmlData, plainText) {
+  if (!htmlData) return "";
+
+  const parser = new DOMParser();
+  const parsedDoc = parser.parseFromString(htmlData, "text/html");
+  const body = parsedDoc.body;
+  const tables = Array.from(body.querySelectorAll("table"));
+
+  if (tables.length !== 1) return "";
+
+  const tableEl = tables[0];
+  const rows = Array.from(tableEl.querySelectorAll("tr")).filter(
+    (row) => row.closest("table") === tableEl
+  );
+  const cells = Array.from(tableEl.querySelectorAll("td,th")).filter(
+    (cell) => cell.closest("table") === tableEl
+  );
+  const cellCount = cells.length;
+
+  if (!rows.length || !cellCount) return "";
+  if (isWordLayoutTable(tableEl, rows, cells)) return "";
+
+  const bodyText = (body.textContent || "").replace(/\s+/g, " ").trim();
+  const tableText = (tableEl.textContent || "").replace(/\s+/g, " ").trim();
+  const tableContainsMostText =
+    bodyText && tableText && tableText.length / Math.max(bodyText.length, 1) > 0.9;
+  const nonTableElements = Array.from(body.children).filter(
+    (element) => element !== tableEl && (element.textContent || "").trim()
+  );
+  const hasMultiColumnRow = rows.some((row) => directRowCells(row).length > 1);
+  const plainMatrix = parseTabularText(plainText);
+  const plainLooksTabular = plainMatrix.length > 0;
+
+  if (tableContainsMostText && nonTableElements.length === 0 && ((hasMultiColumnRow && cellCount >= 2) || (plainLooksTabular && hasMultiColumnRow))) {
+    return tableEl.outerHTML;
+  }
+
+  return "";
+}
+
+function cleanPastedText(value) {
+  return String(value || "")
+    .replace(/[\u00B6\u00A6\u007C\u2758\u2775\u23D0\u2502\u2503\u2506\u2507\u2588\u258C\u2590\uFFE8]/g, "")
+    .replace(/[\u200B\u200C\u200D\u2060\uFEFF]/g, "");
+}
+
+function isEmptyPasteBlock(element) {
+  const text = cleanPastedText(element.textContent || "")
+    .replace(/\u00A0/g, " ")
+    .replace(/\s+/g, "")
+    .trim();
+  const hasContent = element.querySelector("img, table, iframe, math, svg");
+
+  return !hasContent && !text;
+}
+
+function keepPasteStyleProperty(property, value) {
+  const prop = String(property || "").toLowerCase();
+  const val = String(value || "").trim();
+
+  if (!val || prop.startsWith("mso-")) return false;
+
+  return [
+    "color",
+    "background-color",
+    "font-family",
+    "font-size",
+    "font-weight",
+    "font-style",
+    "line-height",
+    "text-decoration",
+    "text-align",
+    "margin",
+    "margin-top",
+    "margin-right",
+    "margin-bottom",
+    "margin-left",
+  ].includes(prop);
+}
+
+function cleanPastedStyle(styleValue) {
+  return String(styleValue || "")
+    .split(";")
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .filter((item) => {
+      const separator = item.indexOf(":");
+      if (separator === -1) return false;
+
+      return keepPasteStyleProperty(
+        item.slice(0, separator),
+        item.slice(separator + 1)
+      );
+    })
+    .join(";");
+}
+
+function markPastedBlockRoles(parsedDoc) {
+  parsedDoc.querySelectorAll("p, div, h1, h2, h3, h4, h5, h6").forEach((element) => {
+    const tag = element.tagName?.toLowerCase() || "";
+    const className = String(element.getAttribute("class") || "").toLowerCase();
+    const styleText = String(element.getAttribute("style") || "").toLowerCase();
+    const text = cleanPastedText(element.textContent || "").replace(/\s+/g, " ").trim();
+
+    if (!text) return;
+
+    if (/^h[1-6]$/.test(tag)) {
+      element.setAttribute("data-paste-heading", tag.slice(1));
+      return;
+    }
+
+    if (/\bmso(title|subtitle)\b/.test(className)) {
+      element.setAttribute("data-paste-heading", "1");
+      return;
+    }
+
+    const headingMatch = className.match(/\bmsoheading([1-6])\b/);
+    if (headingMatch) {
+      element.setAttribute("data-paste-heading", headingMatch[1]);
+      return;
+    }
+
+    const styleHeadingMatch = styleText.match(/mso-style-name:\s*["']?heading\s*([1-6])/i);
+    if (styleHeadingMatch) {
+      element.setAttribute("data-paste-heading", styleHeadingMatch[1]);
+    }
+  });
+}
+
+function elementHasVisibleChildren(element) {
+  return Array.from(element.childNodes || []).some((child) => {
+    if (child.nodeType === Node.TEXT_NODE) {
+      return cleanPastedText(child.nodeValue || "").trim() !== "";
+    }
+
+    return child.nodeType === Node.ELEMENT_NODE && !isEmptyPasteBlock(child);
+  });
+}
+
+function cellContentAsPasteBlocks(parsedDoc, cell) {
+  const fragment = parsedDoc.createDocumentFragment();
+  const children = Array.from(cell.childNodes || []);
+  const hasBlockChild = children.some(
+    (child) =>
+      child.nodeType === Node.ELEMENT_NODE &&
+      /^(p|div|h[1-6]|ul|ol|pre|blockquote|figure)$/i.test(child.tagName || "")
+  );
+
+  if (hasBlockChild) {
+    children.forEach((child) => fragment.appendChild(child.cloneNode(true)));
+    return fragment;
+  }
+
+  const paragraph = parsedDoc.createElement("p");
+  children.forEach((child) => paragraph.appendChild(child.cloneNode(true)));
+
+  if (elementHasVisibleChildren(paragraph)) {
+    fragment.appendChild(paragraph);
+  }
+
+  return fragment;
+}
+
+function directRowCells(row) {
+  return Array.from(row.children || []).filter((child) => {
+    const tag = child.tagName?.toLowerCase();
+    return tag === "td" || tag === "th";
+  });
+}
+
+function pasteCellText(cell) {
+  return cleanPastedText(cell.textContent || "")
+    .replace(/\u00A0/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function hasWordTableMarker(table) {
+  const markerText = [
+    table.getAttribute("class"),
+    table.getAttribute("style"),
+    table.getAttribute("border"),
+    table.getAttribute("cellspacing"),
+    table.getAttribute("cellpadding"),
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+
+  return /\bmso|msonormaltable|mso-table|mso-yfti|mso-padding|mso-cellspacing/.test(markerText);
+}
+
+function isWordLayoutTable(table, rows, cells) {
+  if (!cells.length) return false;
+
+  const directCellRows = rows.map(directRowCells).filter((rowCells) => rowCells.length > 0);
+  if (!directCellRows.length) return false;
+
+  const maxColumns = Math.max(...directCellRows.map((rowCells) => rowCells.length));
+  const hasHeaderCells = cells.some((cell) => cell.tagName?.toLowerCase() === "th");
+  const nonEmptyCells = cells.filter((cell) => pasteCellText(cell)).length;
+  const emptyRatio = 1 - nonEmptyCells / Math.max(cells.length, 1);
+  const hasWordMarker = hasWordTableMarker(table);
+  const hasNestedBlockContent = cells.some((cell) =>
+    cell.querySelector("p, div, h1, h2, h3, h4, h5, h6, ul, ol, blockquote")
+  );
+
+  if (maxColumns <= 1) return true;
+
+  return (
+    hasWordMarker &&
+    !hasHeaderCells &&
+    hasNestedBlockContent &&
+    maxColumns <= 3 &&
+    (directCellRows.length >= 4 || emptyRatio >= 0.35)
+  );
+}
+
+function unwrapWordLayoutTables(parsedDoc) {
+  parsedDoc.querySelectorAll("table").forEach((table) => {
+    const rows = Array.from(table.querySelectorAll("tr")).filter(
+      (row) => row.closest("table") === table
+    );
+    const cells = Array.from(table.querySelectorAll("td,th")).filter(
+      (cell) => cell.closest("table") === table
+    );
+
+    if (!isWordLayoutTable(table, rows, cells)) return;
+
+    const replacement = parsedDoc.createDocumentFragment();
+    cells.forEach((cell) => {
+      replacement.appendChild(cellContentAsPasteBlocks(parsedDoc, cell));
+    });
+
+    if (replacement.childNodes.length) {
+      table.replaceWith(replacement);
+    }
+  });
+}
+
+function cleanPastedHTML(html) {
+  if (!html) return "";
+
+  const parser = new DOMParser();
+  const parsedDoc = parser.parseFromString(
+    String(html)
+      .replace(/<!--[\s\S]*?-->/g, "")
+      .replace(/<o:p>\s*<\/o:p>/gi, "")
+      .replace(/<\/?o:p[^>]*>/gi, ""),
+    "text/html"
+  );
+
+  parsedDoc
+    .querySelectorAll("script, style, meta, link, xml")
+    .forEach((node) => node.remove());
+
+  markPastedBlockRoles(parsedDoc);
+  unwrapWordLayoutTables(parsedDoc);
+
+  parsedDoc
+    .querySelectorAll("*")
+    .forEach((element) => {
+      Array.from(element.attributes || []).forEach((attr) => {
+        const name = attr.name.toLowerCase();
+
+        if (name === "style") {
+          const cleanedStyle = cleanPastedStyle(attr.value);
+          if (cleanedStyle) {
+            element.setAttribute("style", cleanedStyle);
+          } else {
+            element.removeAttribute("style");
+          }
+          return;
+        }
+
+        if (
+          name === "href" ||
+          name === "src" ||
+          name === "rowspan" ||
+          name === "colspan" ||
+          name === "data-paste-heading"
+        ) {
+          return;
+        }
+
+        element.removeAttribute(attr.name);
+      });
+    });
+
+  const walker = parsedDoc.createTreeWalker(parsedDoc.body, NodeFilter.SHOW_TEXT);
+  const textNodes = [];
+
+  while (walker.nextNode()) {
+    textNodes.push(walker.currentNode);
+  }
+
+  textNodes.forEach((node) => {
+    node.nodeValue = cleanPastedText(node.nodeValue);
+  });
+
+  parsedDoc
+    .querySelectorAll("p, div, span, h1, h2, h3, h4, h5, h6")
+    .forEach((element) => {
+      if (isEmptyPasteBlock(element)) {
+        element.remove();
+      }
+    });
+
+  return parsedDoc.body.innerHTML;
 }
 
 /** ---------- MAIN COMPONENT ---------- */
@@ -206,20 +539,21 @@ export default function RichEditor({
     try {
       validateImage(file);
 
-      let uploaded = null;
-      if (typeof onUploadImage === "function") {
-        uploaded = await onUploadImage(file);
-      } else {
-        const objectUrl = URL.createObjectURL(file);
-        uploaded = { src: objectUrl, width: 600 };
+      const uploader = typeof onUploadImage === "function" ? onUploadImage : defaultUploadImage;
+      const uploaded = await uploader(file);
+      const resolvedSrc = typeof uploaded === "string" ? uploaded : (uploaded?.src || uploaded?.url || uploaded?.rawUrl || "");
+
+      if (!resolvedSrc) {
+        throw new Error("Failed to get image URL after upload.");
       }
 
       applyTx((doc, selection) =>
         insertImage(doc, selection, {
-          ...uploaded,
+          ...(typeof uploaded === "object" ? uploaded : {}),
+          src: resolvedSrc,
           alt: metadata.alt || "",
           caption: metadata.caption || "",
-          width: metadata.width || uploaded.width || 600,
+          width: Math.max(780, metadata.width || uploaded?.width || 780),
           align: metadata.align || "center",
           wrap: metadata.wrap || "break-text",
         })
@@ -231,7 +565,7 @@ export default function RichEditor({
         src: "",
         alt: "",
         caption: "",
-        width: 600,
+        width: 780,
         align: "center",
         wrap: "break-text",
         uploading: false,
@@ -442,16 +776,34 @@ export default function RichEditor({
 
   const getPopupPositionFromRect = (rect, preferred = "bottom") => {
     const wrap = wrapRef.current;
-    if (!wrap || !rect) return { x: 16, y: 16 };
+    if (!wrap) return { x: 16, y: 60 };
 
     const wrapRect = wrap.getBoundingClientRect();
+    const toolbar = wrap.querySelector(".re-toolbar");
+    const toolbarHeight = toolbar ? toolbar.offsetHeight : 48;
+    const minTop = toolbarHeight + 12;
     const width = 340;
-    const rawX = rect.left - wrapRect.left + rect.width / 2 - width / 2;
-    const x = clamp(rawX, 8, Math.max(8, wrapRect.width - width - 8));
 
-    const belowY = rect.bottom - wrapRect.top + 10;
-    const aboveY = rect.top - wrapRect.top - 126;
-    const y = preferred === "top" ? Math.max(8, aboveY) : belowY;
+    if (!rect) {
+      const linkBtn = wrap.querySelector('[title="Link"]');
+      if (linkBtn) {
+        const btnRect = linkBtn.getBoundingClientRect();
+        const rawX = btnRect.left - wrapRect.left;
+        const x = clamp(rawX, 12, Math.max(12, wrapRect.width - width - 12));
+        return { x, y: minTop };
+      }
+      return {
+        x: clamp(16, 12, Math.max(12, wrapRect.width - width - 12)),
+        y: minTop,
+      };
+    }
+
+    const rawX = rect.left - wrapRect.left + rect.width / 2 - width / 2;
+    const x = clamp(rawX, 12, Math.max(12, wrapRect.width - width - 12));
+
+    const belowY = Math.max(minTop, rect.bottom - wrapRect.top + 8);
+    const aboveY = Math.max(minTop, rect.top - wrapRect.top - 140);
+    const y = preferred === "top" ? aboveY : belowY;
 
     return { x, y };
   };
@@ -463,7 +815,7 @@ export default function RichEditor({
     const liveDoc = htmlToDoc(el.innerHTML);
     docRef.current = liveDoc;
 
-    const sel = editorState.getBestSelection();
+    const sel = opts.selection || editorState.getBestSelection();
     selectionRef.current = sel;
 
     const prev = liveDoc;
@@ -473,7 +825,8 @@ export default function RichEditor({
 
     if (!opts.skipHistory) pushHistory(prev, sel);
 
-    el.innerHTML = docToEditableHTML(next);
+    const html = docToEditableHTML(next);
+    el.innerHTML = html;
     setSelectionOffsets(el, nextSel.from, nextSel.to);
 
     emitDoc(next);
@@ -567,8 +920,10 @@ export default function RichEditor({
       const el = anchorNode.nodeType === Node.ELEMENT_NODE ? anchorNode : anchorNode.parentElement;
       const bEl = el?.closest("p, h1, h2, h3, pre, li, td, th, figure, [data-re-node]");
       if (bEl) {
+        const semanticRole = bEl.getAttribute("data-semantic-role");
         const tag = bEl.tagName.toLowerCase();
-        if (tag === "h1") currentBlock = { type: "h1" };
+        if (semanticRole) currentBlock = { type: `role:${semanticRole}` };
+        else if (tag === "h1") currentBlock = { type: "h1" };
         else if (tag === "h2") currentBlock = { type: "h2" };
         else if (tag === "h3") currentBlock = { type: "h3" };
         else if (tag === "pre") currentBlock = { type: "code" };
@@ -617,30 +972,71 @@ export default function RichEditor({
       sup: activeMarks.some((m) => m.type === "sup"),
       a: activeMarks.some((m) => m.type === "a"),
     });
-
-    const activeLinkMark = activeMarks.find((m) => m.type === "a");
-    if (activeLinkMark?.href) {
-      const rect = getRangeRectSafe(root);
-      const pos = getPopupPositionFromRect(rect, "bottom");
-      ui.setLinkUI({
-        open: true,
-        href: activeLinkMark.href,
-        x: pos.x,
-        y: pos.y,
-        selection: sel,
-      });
-    } else {
-      ui.setLinkUI((prev) => (prev.open ? { ...prev, open: false } : prev));
-    }
   }
 
   const openLinkModal = () => {
-    const sel = editorState.getBestSelection();
+    const root = rootRef.current;
+    let liveSelection = null;
+    let liveRange = null;
+
+    if (root && editorState.isSelectionInside()) {
+      const browserSelection = window.getSelection();
+      if (browserSelection && browserSelection.rangeCount > 0) {
+        const range = browserSelection.getRangeAt(0);
+        if (!range.collapsed && root.contains(range.startContainer) && root.contains(range.endContainer)) {
+          liveRange = range.cloneRange();
+        }
+      }
+
+      liveSelection = getSelectionOffsets(root);
+      if (liveSelection && liveSelection.from < liveSelection.to) {
+        const text = docToIndexedText(htmlToDoc(root.innerHTML));
+        if (liveSelection.to <= text.length) {
+          const selectedText = text.slice(liveSelection.from, liveSelection.to);
+          if (selectedText.length > 1 && selectedText.endsWith(" ") && !selectedText.trim().includes(" ")) {
+            liveSelection = { from: liveSelection.from, to: liveSelection.to - 1 };
+          }
+        }
+        selectionRef.current = liveSelection;
+        selectionSnapshotRef.current = { ...liveSelection, rect: getRangeRectSafe(root) };
+      }
+    }
+
+    if (!liveSelection || liveSelection.from >= liveSelection.to) {
+      editorState.captureSelectionSnapshot();
+    }
+
+    const savedSelection =
+      (liveSelection && liveSelection.from !== liveSelection.to
+        ? liveSelection
+        : null) ||
+      (selectionSnapshotRef.current && selectionSnapshotRef.current.from !== selectionSnapshotRef.current.to
+        ? selectionSnapshotRef.current
+        : null) ||
+      (editorState.lastNonEmptySelectionRef?.current &&
+      editorState.lastNonEmptySelectionRef.current.from !== editorState.lastNonEmptySelectionRef.current.to
+        ? editorState.lastNonEmptySelectionRef.current
+        : null) ||
+      selectionRef.current;
+
+    let sel =
+      savedSelection && Number.isFinite(savedSelection.from) && Number.isFinite(savedSelection.to)
+        ? { from: savedSelection.from, to: savedSelection.to }
+        : editorState.getBestSelection();
+
+    const curDoc = htmlToDoc(root ? root.innerHTML : "");
+
+    if (sel && sel.from === sel.to) {
+      const linkRange = getLinkRangeAtPos(curDoc, sel.from);
+      if (linkRange) {
+        sel = { from: linkRange.from, to: linkRange.to };
+      }
+    }
+
     selectionRef.current = sel;
-    const rect = getRangeRectSafe(rootRef.current);
+    const rect = savedSelection?.rect || getRangeRectSafe(root);
     const pos = getPopupPositionFromRect(rect, "bottom");
 
-    const curDoc = htmlToDoc(rootRef.current.innerHTML);
     const activeMarks = getSelectionInlineMarks(curDoc, sel);
     const linkMark = activeMarks.find((m) => m.type === "a");
 
@@ -650,23 +1046,107 @@ export default function RichEditor({
       x: pos.x,
       y: pos.y,
       selection: sel,
+      domRange: liveRange,
     });
+  };
+
+  const unwrapLinksInFragment = (fragment) => {
+    Array.from(fragment.querySelectorAll?.("a") || []).forEach((anchor) => {
+      const parent = anchor.parentNode;
+      if (!parent) return;
+      while (anchor.firstChild) {
+        parent.insertBefore(anchor.firstChild, anchor);
+      }
+      parent.removeChild(anchor);
+    });
+  };
+
+  const applyLinkToDomRange = (range, href) => {
+    const root = rootRef.current;
+    if (!root || !range || range.collapsed) return false;
+    if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return false;
+
+    const cleanHref = String(href || "").trim();
+    if (!cleanHref) return false;
+
+    const anchor = document.createElement("a");
+    anchor.href = cleanHref;
+    anchor.target = "_blank";
+    anchor.rel = "noopener noreferrer";
+    anchor.style.color = "#2563eb";
+
+    const fragment = range.extractContents();
+    unwrapLinksInFragment(fragment);
+    anchor.appendChild(fragment);
+    range.insertNode(anchor);
+
+    const selection = window.getSelection();
+    if (selection) {
+      const nextRange = document.createRange();
+      nextRange.selectNodeContents(anchor);
+      selection.removeAllRanges();
+      selection.addRange(nextRange);
+    }
+
+    handleScheduleSyncFromDOM();
+    return true;
   };
 
   const applyLinkFromModal = (url) => {
     const targetSel = ui.linkUI.selection || editorState.getBestSelection();
-    if (url) {
-      applyTx((d) => setLink(d, targetSel, url));
+    const nextUrl =
+      typeof url === "string"
+        ? url
+        : typeof ui.linkUI.href === "string"
+        ? ui.linkUI.href
+        : "";
+    if (nextUrl) {
+      if (applyLinkToDomRange(ui.linkUI.domRange, nextUrl)) {
+        ui.setLinkUI({ open: false, href: "", x: 0, y: 0, selection: null, domRange: null });
+        return;
+      }
+
+      if (targetSel && targetSel.from === targetSel.to) {
+        applyTx(
+          (d) => {
+            const inserted = insertText(d, targetSel, nextUrl);
+            const linkSel = { from: targetSel.from, to: targetSel.from + nextUrl.length };
+            return setLink(inserted.doc, linkSel, nextUrl);
+          },
+          { selection: { from: targetSel.from, to: targetSel.from + nextUrl.length } }
+        );
+      } else {
+        applyTx((d) => setLink(d, targetSel, nextUrl), { selection: targetSel });
+      }
     } else {
-      applyTx((d) => unsetLink(d, targetSel));
+      applyTx((d) => unsetLink(d, targetSel), { selection: targetSel });
     }
-    ui.setLinkUI({ open: false, href: "", x: 0, y: 0, selection: null });
+    ui.setLinkUI({ open: false, href: "", x: 0, y: 0, selection: null, domRange: null });
+    setTimeout(() => {
+      const el = rootRef.current;
+      if (el) {
+        el.focus();
+        if (targetSel) {
+          const toPos = targetSel.from === targetSel.to && nextUrl ? targetSel.from + nextUrl.length : targetSel.to;
+          setSelectionOffsets(el, targetSel.from, toPos);
+        }
+      }
+    }, 0);
   };
 
   const removeLinkFromModal = () => {
     const targetSel = ui.linkUI.selection || editorState.getBestSelection();
-    applyTx((d) => unsetLink(d, targetSel));
+    applyTx((d) => unsetLink(d, targetSel), { selection: targetSel });
     ui.setLinkUI({ open: false, href: "", x: 0, y: 0, selection: null });
+    setTimeout(() => {
+      const el = rootRef.current;
+      if (el) {
+        el.focus();
+        if (targetSel) {
+          setSelectionOffsets(el, targetSel.from, targetSel.to);
+        }
+      }
+    }, 0);
   };
 
   const openTablePopup = () => {
@@ -684,10 +1164,10 @@ export default function RichEditor({
     });
   };
 
-  const insertTableWithDimensions = (r, c) => {
+  const insertTableWithDimensions = (r, c, options = {}) => {
     const rows = typeof r === "number" && Number.isFinite(r) ? Math.max(1, r) : (ui.tableUI.rows || 2);
     const cols = typeof c === "number" && Number.isFinite(c) ? Math.max(1, c) : (ui.tableUI.cols || 2);
-    applyTx((d, s) => insertTable(d, s, rows, cols));
+    applyTx((d, s) => insertTable(d, s, rows, cols, options));
     ui.setTableUI({ open: false, rows: 2, cols: 2, x: 0, y: 0 });
   };
 
@@ -757,6 +1237,30 @@ export default function RichEditor({
     setTableMenuOpen({ top: false, left: false });
   };
 
+  const setHoveredColumnAlignment = (textAlign, verticalAlign) => {
+    const tableId = hoveredTableRef.current?.getAttribute("data-table-id") || null;
+    applyTx((doc) => txSetTableColumnAlignment(doc, { tableId, colIndex: tableHoverUI.colIndex, textAlign, verticalAlign }));
+    setTableMenuOpen({ top: false, left: false });
+  };
+
+  const setHoveredRowAlignment = (textAlign, verticalAlign) => {
+    const tableId = hoveredTableRef.current?.getAttribute("data-table-id") || null;
+    applyTx((doc) => txSetTableRowAlignment(doc, { tableId, rowIndex: tableHoverUI.rowIndex, textAlign, verticalAlign }));
+    setTableMenuOpen({ top: false, left: false });
+  };
+
+  const setHoveredTablePositionAlignment = (tableAlign) => {
+    const tableId = hoveredTableRef.current?.getAttribute("data-table-id") || null;
+    applyTx((doc) => txSetEntireTableAlignment(doc, { tableId, tableAlign }));
+    setTableMenuOpen({ top: false, left: false });
+  };
+
+  const setHoveredTableAllCellsAlignment = (textAlign, verticalAlign) => {
+    const tableId = hoveredTableRef.current?.getAttribute("data-table-id") || null;
+    applyTx((doc) => txSetEntireTableAlignment(doc, { tableId, textAlign, verticalAlign }));
+    setTableMenuOpen({ top: false, left: false });
+  };
+
   const handleDoubleClick = (event) => {
     const eqEl = event.target?.closest?.('[data-re-node="equation"]');
     if (eqEl) {
@@ -784,7 +1288,7 @@ export default function RichEditor({
       const src = imgEl.getAttribute("data-src") || "";
       const alt = imgEl.getAttribute("data-alt") || "";
       const caption = imgEl.getAttribute("data-caption") || "";
-      const width = Number(imgEl.getAttribute("data-width")) || 600;
+      const width = Math.max(780, Number(imgEl.getAttribute("data-width")) || 780);
       const align = imgEl.getAttribute("data-align") || "center";
       const wrap = imgEl.getAttribute("data-wrap") || "break-text";
 
@@ -943,6 +1447,7 @@ export default function RichEditor({
     else if (v === "h2") applyTx((d, s) => setBlockType(d, s, "h", 2));
     else if (v === "h3") applyTx((d, s) => setBlockType(d, s, "h", 3));
     else if (v === "code") applyTx((d, s) => setBlockType(d, s, "code"));
+    else if (v.startsWith("role:")) applyTx((d, s) => setSemanticRole(d, s, v.slice(5)));
     else if (v === "ul") applyTx((d, s) => toggleList(d, s, "ul"));
     else if (v === "ol") applyTx((d, s) => toggleList(d, s, "ol"));
   };
@@ -950,6 +1455,21 @@ export default function RichEditor({
   const handleAlignChange = (v) => {
     ui.setAlignState(v);
     applyTx((d, s) => setAlign(d, s, v));
+  };
+
+  const captureCurrentSelection = () => {
+    const el = rootRef.current;
+    if (!el) return;
+    if (!editorState.isSelectionInside()) return;
+
+    editorState.captureSelectionSnapshot();
+
+    const sel = getSelectionOffsets(el);
+
+    if (sel && sel.from < sel.to) {
+      selectionRef.current = { ...sel };
+      selectionSnapshotRef.current = { ...sel, rect: getRangeRectSafe(el) };
+    }
   };
 
   const handleColorChange = (v) => {
@@ -1036,7 +1556,7 @@ export default function RichEditor({
         highlight={ui.highlight}
         fontSize={ui.fontSize}
         activeMarks={ui.activeMarks}
-        onCaptureSelection={editorState.captureSelectionSnapshot}
+        onCaptureSelection={captureCurrentSelection}
         onUndo={undo}
         onRedo={redo}
         onToggleMark={(mark) => applyTx((d, s) => toggleInlineMark(d, s, mark))}
@@ -1092,7 +1612,51 @@ export default function RichEditor({
         onPaste={(event) => {
           if (disabled) return;
 
-          const imageFile = Array.from(event.clipboardData?.files || []).find((file) =>
+          const clipboardData = event.clipboardData;
+          if (!clipboardData) return;
+
+          const rawHtmlData = clipboardData.getData("text/html") || "";
+          const htmlData = cleanPastedHTML(rawHtmlData);
+          const plainText = cleanPastedText(clipboardData.getData("text/plain") || "");
+
+          // 1. Only treat paste as a table when the main clipboard content is a real table.
+          const htmlTable = getPasteTableHTML(htmlData, plainText);
+          const tsvMatrix = !htmlTable ? parseTabularText(plainText) : [];
+          const isTSVTable = tsvMatrix.length > 0;
+
+          if (htmlTable || isTSVTable) {
+            event.preventDefault();
+            event.stopPropagation();
+
+            let tableHTML = "";
+            if (htmlTable) {
+              tableHTML = htmlTable;
+            } else if (isTSVTable) {
+              tableHTML = generateTabularHTML(tsvMatrix);
+            }
+
+            if (tableHTML) {
+              // Parse the table HTML into structured doc table block using htmlToDoc
+              const parsedDocFromTable = htmlToDoc(tableHTML);
+              const tableBlock = parsedDocFromTable.content.find((b) => b.type === "table");
+
+              if (tableBlock) {
+                applyTx((curDoc, curSel) => {
+                  const d = normalizeDoc(curDoc);
+                  const sel = curSel || { from: 0, to: 0 };
+                  const next = cloneDoc(d);
+                  const start = splitDocAtTextOffset(next, sel.from);
+                  const insertIndex = Math.min(start.blockIndex + 1, next.content.length);
+                  next.content.splice(insertIndex, 0, tableBlock);
+                  return { doc: next, selection: sel };
+                });
+                return;
+              }
+            }
+          }
+
+          // 2. Only if NOT a table, check for standalone image files
+          const imageFile = Array.from(clipboardData.files || []).find((file) =>
             file.type.startsWith("image/")
           );
           if (imageFile) {
@@ -1101,11 +1665,25 @@ export default function RichEditor({
             return;
           }
 
+          // 3. Code block pasting
           const codeEl = event.target?.closest?.("pre,code") || getActiveCodeElement();
           if (codeEl) {
             event.preventDefault();
-            const text = event.clipboardData?.getData("text/plain") || "";
-            insertPlainTextAtSelection(text.replace(/\r\n?/g, "\n"));
+            insertPlainTextAtSelection(plainText.replace(/\r\n?/g, "\n"));
+            return;
+          }
+
+          if (htmlData && htmlData !== rawHtmlData) {
+            event.preventDefault();
+            document.execCommand("insertHTML", false, htmlData);
+            setTimeout(handleScheduleSyncFromDOM, 0);
+            return;
+          }
+
+          if (!htmlData && plainText && plainText !== clipboardData.getData("text/plain")) {
+            event.preventDefault();
+            insertPlainTextAtSelection(plainText.replace(/\r\n?/g, "\n"));
+            return;
           }
           setTimeout(handleScheduleSyncFromDOM, 0);
         }}
@@ -1153,6 +1731,44 @@ export default function RichEditor({
                 <button type="button" className="re-table-action-menu__item re-table-action-menu__item--danger" onClick={removeEntireTable}><span className="re-table-action-menu__icon">❌</span><span>Delete table</span></button>
                 <button type="button" className="re-table-action-menu__item" onClick={() => setHoveredTableTheme("blue")}><span className="re-table-action-menu__icon">🔷</span><span>Blue table theme</span></button>
                 <button type="button" className="re-table-action-menu__item" onClick={() => setHoveredTableTheme("plain")}><span className="re-table-action-menu__icon">⬜</span><span>Plain table theme</span></button>
+                
+                {/* Word-like Column Cell Alignment */}
+                <div className="re-table-action-menu__section">
+                  <div className="re-table-action-menu__section-title"><span className="re-table-action-menu__icon">📐</span><span>Column Alignment</span></div>
+                  <div className="re-word-align-grid">
+                    {[
+                      { h: "left", v: "top", label: "Top Left" },
+                      { h: "center", v: "top", label: "Top Center" },
+                      { h: "right", v: "top", label: "Top Right" },
+                      { h: "left", v: "middle", label: "Center Left" },
+                      { h: "center", v: "middle", label: "Center" },
+                      { h: "right", v: "middle", label: "Center Right" },
+                      { h: "left", v: "bottom", label: "Bottom Left" },
+                      { h: "center", v: "bottom", label: "Bottom Center" },
+                      { h: "right", v: "bottom", label: "Bottom Right" },
+                    ].map((opt) => (
+                      <button
+                        key={`${opt.h}-${opt.v}`}
+                        type="button"
+                        title={`Align Column ${opt.label}`}
+                        className="re-word-align-btn"
+                        onClick={() => setHoveredColumnAlignment(opt.h, opt.v)}
+                      >
+                        <CellAlignGridIcon alignH={opt.h} alignV={opt.v} />
+                        <span className="re-word-align-btn__label">{opt.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Table Placement Alignment */}
+                <div className="re-table-action-menu__section">
+                  <div className="re-table-action-menu__section-title"><span className="re-table-action-menu__icon">📊</span><span>Table Position</span></div>
+                  <button type="button" className="re-table-action-menu__item" onClick={() => setHoveredTablePositionAlignment("left")}><span className="re-table-action-menu__icon">⬅️</span><span>Align Table Left</span></button>
+                  <button type="button" className="re-table-action-menu__item" onClick={() => setHoveredTablePositionAlignment("center")}><span className="re-table-action-menu__icon">↔️</span><span>Center Table</span></button>
+                  <button type="button" className="re-table-action-menu__item" onClick={() => setHoveredTablePositionAlignment("right")}><span className="re-table-action-menu__icon">➡️</span><span>Align Table Right</span></button>
+                </div>
+
                 <div className="re-table-action-menu__section" style={{ position: "relative" }}>
                   <div className="re-table-action-menu__section-title"><span className="re-table-action-menu__icon">🎨</span><span>Header & Border 256 RGB Colors</span></div>
                   <button
@@ -1204,6 +1820,35 @@ export default function RichEditor({
                 <button type="button" className="re-table-action-menu__item" onClick={() => addTableRow("below")}><span className="re-table-action-menu__icon">↓</span><span>Add row below</span></button>
                 <button type="button" className="re-table-action-menu__item" onClick={removeTableRow}><span className="re-table-action-menu__icon">🗑</span><span>Remove row</span></button>
                 <button type="button" className="re-table-action-menu__item re-table-action-menu__item--danger" onClick={removeEntireTable}><span className="re-table-action-menu__icon">❌</span><span>Delete table</span></button>
+                
+                {/* Word-like Row Cell Alignment */}
+                <div className="re-table-action-menu__section">
+                  <div className="re-table-action-menu__section-title"><span className="re-table-action-menu__icon">📐</span><span>Row Alignment</span></div>
+                  <div className="re-word-align-grid">
+                    {[
+                      { h: "left", v: "top", label: "Top Left" },
+                      { h: "center", v: "top", label: "Top Center" },
+                      { h: "right", v: "top", label: "Top Right" },
+                      { h: "left", v: "middle", label: "Center Left" },
+                      { h: "center", v: "middle", label: "Center" },
+                      { h: "right", v: "middle", label: "Center Right" },
+                      { h: "left", v: "bottom", label: "Bottom Left" },
+                      { h: "center", v: "bottom", label: "Bottom Center" },
+                      { h: "right", v: "bottom", label: "Bottom Right" },
+                    ].map((opt) => (
+                      <button
+                        key={`${opt.h}-${opt.v}`}
+                        type="button"
+                        title={`Align Row ${opt.label}`}
+                        className="re-word-align-btn"
+                        onClick={() => setHoveredRowAlignment(opt.h, opt.v)}
+                      >
+                        <CellAlignGridIcon alignH={opt.h} alignV={opt.v} />
+                        <span className="re-word-align-btn__label">{opt.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
             ) : null}
           </div>
@@ -1222,7 +1867,7 @@ export default function RichEditor({
         open={ui.imageUI.open}
         onClose={() => ui.setImageUI((prev) => ({ ...prev, open: false }))}
         onSubmit={(imgData) => applyTx((d, s) => insertImage(d, s, imgData))}
-        onUploadImage={onUploadImage}
+        onUploadImage={onUploadImage || defaultUploadImage}
       />
 
       <EquationModal
@@ -1279,7 +1924,19 @@ export default function RichEditor({
         onHrefChange={(href) => ui.setLinkUI((x) => ({ ...x, href }))}
         onApply={applyLinkFromModal}
         onRemove={removeLinkFromModal}
-        onClose={() => ui.setLinkUI({ open: false, href: "", x: 0, y: 0, selection: null })}
+        onClose={() => {
+          const targetSel = ui.linkUI.selection;
+          ui.setLinkUI({ open: false, href: "", x: 0, y: 0, selection: null });
+          setTimeout(() => {
+            const el = rootRef.current;
+            if (el) {
+              el.focus();
+              if (targetSel) {
+                setSelectionOffsets(el, targetSel.from, targetSel.to);
+              }
+            }
+          }, 0);
+        }}
       />
 
       <TablePopup

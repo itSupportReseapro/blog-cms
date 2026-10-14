@@ -1,21 +1,6 @@
 import { NextResponse } from "next/server";
 
-const PUBLIC_AUTH_ROUTES = [
-  "/login",
-  "/forgot-password",
-  "/signup",
-  "/verify-otp",
-  "/reset-password",
-];
-
 export function proxy(request) {
-  const { pathname } = request.nextUrl;
-  const token = request.cookies.get("blog_cms_token")?.value;
-
-  if (pathname.startsWith("/blog") && !token) {
-    return NextResponse.redirect(new URL("/login", request.url));
-  }
-
   return NextResponse.next();
 }
 

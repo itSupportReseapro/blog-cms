@@ -46,10 +46,17 @@ function formatStatus(status) {
 export default function BlogDetailsModal({ blog, isOpen, onClose }) {
   if (!isOpen || !blog) return null;
 
+  const publishedOn = blog.publishedAt || blog.published_at;
+  const scheduledAt = blog.scheduledAt || blog.scheduled_at;
+  const publicPath = blog.slug ? `/blog/${blog.slug}` : "";
+
   const summaryItems = [
     { label: "Author", value: formatValue(blog.author) },
-    { label: "Last Updated", value: formatDateTime(blog.lastUpdated) },
+    ...(blog.slug ? [{ label: "Public URL", value: publicPath }] : []),
     { label: "Status", value: formatStatus(blog.status), tone: blog.status },
+    { label: "Published on", value: publishedOn ? formatDateTime(publishedOn) : "-" },
+    ...(scheduledAt ? [{ label: "Scheduled for", value: formatDateTime(scheduledAt) }] : []),
+    { label: "Last Updated", value: formatDateTime(blog.lastUpdated) },
   ];
   return (
     <div className="blog-modal-overlay" onClick={onClose}>

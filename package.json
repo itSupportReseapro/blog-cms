@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "cross-env NEXT_PUBLIC_ENV=development next dev --webpack -p 4000",
     "build:dev": "cross-env NEXT_PUBLIC_ENV=development next build",
-    "build:test": "cross-env NEXT_PUBLIC_ENV=test next build",
+    "build:test": "cross-env NEXT_PUBLIC_ENV=test next build && node scripts/fix-standalone-structure.mjs",
     "build:prod": "cross-env NEXT_PUBLIC_ENV=production next build && node scripts/fix-standalone-structure.mjs",
     "start": "cross-env NEXT_PUBLIC_ENV=production next start -p 3000",
     "check:case": "node scripts/check-path-case.mjs",

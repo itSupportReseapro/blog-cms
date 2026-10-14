@@ -11,10 +11,10 @@
  * Lists: each direct <li> is its own block.
  *
  * ALSO IMPORTANT:
- * The editor DOM may contain ZWSP (​) or NBSP ( ) as caret helpers.
- * These MUST NOT affect model offsets.
+ * The editor DOM may contain ZWSP (​) or BOM characters as caret helpers.
+ * NBSP represents an actual model space and must count toward offsets.
  */
-const IGNORE_RE = /[\u200B\u00A0\uFEFF]/g;
+const IGNORE_RE = /[\u200B\uFEFF]/g;
 
 function cleanText(s) {
   return String(s || "").replace(IGNORE_RE, "");
@@ -62,14 +62,30 @@ function isAtomicNode(element) {
   );
 }
 
+function hasDirectBlockChildren(el) {
+  return Array.from(el?.children || []).some((child) => {
+    const tag = child.tagName?.toLowerCase();
+    return (
+      tag === "p" ||
+      /^h[1-6]$/.test(tag || "") ||
+      tag === "div" ||
+      tag === "blockquote" ||
+      tag === "pre" ||
+      tag === "ul" ||
+      tag === "ol" ||
+      tag === "table" ||
+      tag === "figure"
+    );
+  });
+}
+
 function isBlockNode(el) {
   if (isAtomicNode(el)) return true;
   const t = el?.tagName?.toLowerCase();
   return (
     t === "p" ||
-    t === "h1" ||
-    t === "h2" ||
-    t === "h3" ||
+    /^h[1-6]$/.test(t || "") ||
+    ((t === "div" || t === "blockquote") && !hasDirectBlockChildren(el)) ||
     t === "pre" ||
     t === "li" ||
     t === "td" ||
@@ -80,22 +96,30 @@ function isBlockNode(el) {
 
 function getSegments(rootEl) {
   const segments = [];
-  const topChildren = Array.from(rootEl.children || []);
 
-  for (let i = 0; i < topChildren.length; i++) {
-    const child = topChildren[i];
+  const appendSegments = (children, isTopLevel = false) => {
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
     const tag = child.tagName?.toLowerCase();
-    const isLastTopLevel = i === topChildren.length - 1;
+      const isLast = i === children.length - 1;
 
     if (isAtomicNode(child)) {
       segments.push({
         node: child,
         length: 1,
-        sepAfter: !isLastTopLevel ? 1 : 0,
+          sepAfter: !isLast ? 1 : 0,
         atomic: true,
       });
       continue;
     }
+
+      if ((tag === "div" || tag === "blockquote") && hasDirectBlockChildren(child)) {
+        appendSegments(Array.from(child.children || []), false);
+        if (!isLast && segments.length) {
+          segments[segments.length - 1].sepAfter = Math.max(segments[segments.length - 1].sepAfter || 0, 1);
+        }
+        continue;
+      }
 
     if (tag === "ul" || tag === "ol") {
       const lis = Array.from(child.querySelectorAll(":scope > li"));
@@ -105,7 +129,7 @@ function getSegments(rootEl) {
         segments.push({
           node: li,
           length: getBlockTextLength(li),
-          sepAfter: !isLastLi ? 1 : (!isLastTopLevel ? 1 : 0),
+            sepAfter: !isLastLi ? 1 : (!isLast ? 1 : 0),
         });
       }
       continue;
@@ -121,7 +145,7 @@ function getSegments(rootEl) {
           let sepAfter = 0;
           if (!isLastCell) sepAfter = 1; // tab
           else if (!isLastRow) sepAfter = 1; // row newline
-          else if (!isLastTopLevel) sepAfter = 1; // block newline after table
+            else if (!isLast) sepAfter = 1; // block newline after table
 
           segments.push({
             node: cells[ci],
@@ -137,10 +161,13 @@ function getSegments(rootEl) {
       segments.push({
         node: child,
         length: getBlockTextLength(child),
-        sepAfter: !isLastTopLevel ? 1 : 0,
+          sepAfter: !isLast ? 1 : 0,
       });
     }
   }
+  };
+
+  appendSegments(Array.from(rootEl.children || []), true);
 
   return segments;
 }
@@ -173,7 +200,7 @@ function getFirstBlockFromNode(node) {
     return node.querySelector("td, th");
   }
 
-  return node.querySelector("p, h1, h2, h3, pre, li, td, th, figure");
+  return node.querySelector("p, h1, h2, h3, h4, h5, h6, div, blockquote, pre, li, td, th, figure");
 }
 
 function getLastBlockFromNode(node) {
@@ -199,7 +226,7 @@ function getLastBlockFromNode(node) {
   } else {
     matchingBlocks = Array.from(
       node.querySelectorAll(
-        "p, h1, h2, h3, pre, li, td, th, figure"
+        "p, h1, h2, h3, h4, h5, h6, div, blockquote, pre, li, td, th, figure"
       )
     );
   }
@@ -393,7 +420,7 @@ function cleanOffsetToRealOffset(raw, cleanOffset) {
     if (cleanCount >= cleanOffset) return i;
     const ch = s[i];
     if (ch == null) break;
-    if (ch === "​" || ch === " " || ch === "﻿") continue;
+    if (ch === "​" || ch === "﻿") continue;
     cleanCount++;
   }
 
@@ -413,7 +440,7 @@ export function setSelectionOffsets(rootEl, from, to) {
 
       pos -= len;
       if (seg.sepAfter) {
-        if (pos <= seg.sepAfter) return { node: seg.node, innerOffset: len, atomic: seg.atomic };
+        if (pos < seg.sepAfter) return { node: seg.node, innerOffset: len, atomic: seg.atomic };
         pos -= seg.sepAfter;
       }
     }

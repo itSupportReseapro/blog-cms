@@ -3,12 +3,14 @@
 import "./blogsTable.css";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 
 import PdpButton from "@/assets/buttons/button";
 import { UniversalTable } from "@/components/universal-table";
 import { useBlog } from "@/hooks/useBlog";
 import { useBlogApp } from "@/hooks/useBlogApp";
+import { useAuth } from "@/hooks/useAuth";
+import { resolveAuthorName } from "@/components/create-blog/createBlog.utils";
 import { getBlogById, updateBlog } from "@/services/blog.service";
 import {
   getClusterById,
@@ -19,6 +21,8 @@ import {
 
 import DeleteBlogModal from "@/assets/modals/DeleteBlogModal/DeleteBlogModal";
 import BlogDetailsModal from "@/assets/modals/BlogDetailsModal/BlogDetailsModal";
+import ScheduleBlogModal from "@/assets/modals/ScheduleBlogModal/ScheduleBlogModal";
+import { formatDisplayDateTime } from "@/components/create-blog/createBlog.utils";
 
 import PlusIcon from "@/assets/Images/icon/plus-icon.svg";
 
@@ -32,6 +36,16 @@ const tableActions = [
       row.status === "created" ||
       row.status === "draft" ||
       row.status === "unpublished"
+  },
+  {
+    key: "publish_immediately",
+    label: "Publish Immediately",
+    condition: (row) => Boolean(row.scheduledAt),
+  },
+  {
+    key: "schedule",
+    label: "Schedule",
+    condition: (row) => row.status !== "deleted",
   },
   {
     key: "unpublish",
@@ -80,6 +94,7 @@ const tableActions = [
 
 const statuses = [
   "published",
+  "scheduled",
   "draft",
   "created",
   "unpublished",
@@ -113,9 +128,9 @@ function pickFirstValue(...values) {
   return values.find((value) => value !== undefined && value !== null && value !== "") || "";
 }
 
-function normalizeBlogRow(item, index = 0) {
+function normalizeBlogRow(item, index = 0, fallbackAuthor = "") {
   const rawStatus = String(
-    item?.blog_status || item?.status || item?.post_status || "created"
+    item?.blog_status || (item?.status === 1 ? "" : item?.status) || item?.post_status || ""
   ).toLowerCase();
 
   const createdDate = pickFirstValue(
@@ -143,38 +158,81 @@ function normalizeBlogRow(item, index = 0) {
     item?.modifiedAt
   );
 
+  const publishedDate = pickFirstValue(
+    item?.published_at,
+    item?.publishedAt,
+    item?.published_date,
+    item?.publishedDate
+  );
+
+  const scheduledDate = pickFirstValue(
+    item?.scheduled_at,
+    item?.scheduledAt
+  );
+
+  const isScheduled =
+    Boolean(scheduledDate) &&
+    !Number.isNaN(new Date(scheduledDate).getTime()) &&
+    new Date(scheduledDate).getTime() > Date.now();
+
+  const finalStatus =
+    isScheduled && rawStatus !== "draft" && rawStatus !== "deleted"
+      ? "scheduled"
+      : statuses.includes(rawStatus)
+      ? rawStatus
+      : (rawStatus || "created");
+
+  const authorCandidates = [
+    item?.author_name,
+    item?.authorName,
+    item?.created_by_name,
+    item?.createdByName,
+    item?.created_by,
+    item?.createdBy,
+    item?.author,
+    item?.user?.name,
+    item?.user?.username,
+    item?.user?.email,
+    item?.user_name,
+    item?.userName,
+  ];
+
+  const validAuthor = authorCandidates.find(
+    (name) => typeof name === "string" && name.trim() && !name.toLowerCase().includes("unknown")
+  );
+
+  const updatedByCandidates = [
+    item?.updated_name,
+    item?.updatedName,
+    item?.updated_by_name,
+    item?.updatedByName,
+    item?.updated_by,
+    item?.updatedBy,
+    item?.modified_by,
+    item?.modifiedBy,
+  ];
+
+  const validUpdatedBy = updatedByCandidates.find(
+    (name) => typeof name === "string" && name.trim() && !name.toLowerCase().includes("unknown")
+  );
+
   return {
     id: item?.id || item?.blog_id || index + 1,
     title: item?.title || item?.blog_title || item?.name || "Untitled Blog",
     subtitle: item?.subtitle || item?.obj_1 || "",
     description: item?.description || "",
-    author:
-      item?.author_name ||
-      item?.authorName ||
-      item?.created_by_name ||
-      item?.createdByName ||
-      item?.created_by ||
-      item?.createdBy ||
-      item?.author ||
-      "Unknown author",
+    author: validAuthor || fallbackAuthor || "Unknown author",
     createdAt: createdDate,
     lastUpdated: updatedDate || createdDate,
-    updatedName:
-      item?.updated_name ||
-      item?.updatedName ||
-      item?.updated_by_name ||
-      item?.updatedByName ||
-      item?.updated_by ||
-      item?.updatedBy ||
-      item?.modified_by ||
-      item?.modifiedBy ||
-      "-",
+    publishedAt: publishedDate,
+    scheduledAt: scheduledDate,
+    updatedName: validUpdatedBy || "-",
     deletedAt: item?.deleted_at || item?.deletedAt || "",
     slug: item?.slug || "",
     timeToRead: item?.time_to_read ?? item?.timeToRead ?? null,
     viewCount: item?.view_count ?? item?.viewCount ?? 0,
     carouselStatus: item?.carousel_status ?? item?.carouselStatus ?? null,
-    status: statuses.includes(rawStatus) ? rawStatus : "created",
+    status: finalStatus,
   };
 }
 
@@ -184,6 +242,15 @@ export default function BlogsTable() {
 
   const router = useRouter();
   const { appId } = useBlogApp();
+  const { user } = useAuth();
+  const currentUserName = useMemo(() => {
+    const fromUtils = resolveAuthorName();
+    if (fromUtils && !fromUtils.toLowerCase().includes("unknown")) return fromUtils;
+    if (user?.name && !user.name.toLowerCase().includes("unknown")) return user.name;
+    if (user?.first_name || user?.last_name) return `${user.first_name || ""} ${user.last_name || ""}`.trim();
+    if (user?.email) return user.email.split("@")[0];
+    return "";
+  }, [user]);
   const [activeStatus, setActiveStatus] = useState("all");
   const { posts, loading, refetch } = useBlog({
     status: activeStatus,
@@ -196,6 +263,16 @@ export default function BlogsTable() {
   const [isActionLoading, setIsActionLoading] = useState(false);
   const [selectedBlog, setSelectedBlog] = useState(null);
   const [detailsBlog, setDetailsBlog] = useState(null);
+
+  const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
+  const [scheduleBlog, setScheduleBlog] = useState(null);
+
+  useEffect(() => {
+    const interval = setInterval(() => {
+      refetch();
+    }, 30000);
+    return () => clearInterval(interval);
+  }, [refetch]);
 
   const applyStatusUpdate = async (row, actionKey) => {
     const actionConfig = actionStatusMap[actionKey];
@@ -223,12 +300,13 @@ export default function BlogsTable() {
   const normalizedBlogRows = useMemo(() => {
     const sourceRows = Array.isArray(posts) ? posts : [];
 
-    return sourceRows.map((item, index) => normalizeBlogRow(item, index));
-  }, [posts]);
+    return sourceRows.map((item, index) => normalizeBlogRow(item, index, currentUserName));
+  }, [posts, currentUserName]);
 
   const statusOptions = useMemo(
     () => [
       { key: "all", label: "All Blogs" },
+      { key: "scheduled", label: "Scheduled" },
       { key: "draft", label: "Draft" },
       { key: "created", label: "Created" },
       { key: "published", label: "Published" },
@@ -243,6 +321,29 @@ export default function BlogsTable() {
     if (actionKey === "delete") {
       setSelectedBlog(row);
       setDeleteModalOpen(true);
+      return;
+    }
+
+    if (actionKey === "schedule") {
+      setScheduleBlog(row);
+      setScheduleModalOpen(true);
+      return;
+    }
+
+    if (actionKey === "publish_immediately") {
+      setIsActionLoading(true);
+      try {
+        await updateBlog(row.id, {
+          blog_status: "published",
+          status: 1,
+        });
+        await refetch();
+        window.addSnackbar?.("Blog published immediately", "success");
+      } catch (error) {
+        window.addSnackbar?.(error.message || "Failed to publish immediately", "error");
+      } finally {
+        setIsActionLoading(false);
+      }
       return;
     }
 
@@ -316,6 +417,9 @@ export default function BlogsTable() {
             b.modifiedAt ||
             row.lastUpdated,
           status: b.blog_status || b.status || b.post_status || row.status,
+          publishedAt: b.published_at || b.publishedAt || row.publishedAt,
+          scheduledAt: b.scheduled_at || b.scheduledAt || row.scheduledAt,
+          slug: b.slug || row.slug || "",
           group:       cluster?.name      || null,
           category:    category?.name     || null,
           subcategory: subCategory?.name  || null,
@@ -378,6 +482,50 @@ export default function BlogsTable() {
     },
 
     {
+      field: "viewCount",
+      label: "View",
+      width: 90,
+      minWidth: 75,
+      sortable: true,
+      render: (value) => Number(value || 0).toLocaleString("en-IN")
+    },
+
+    {
+      field: "publishedAt",
+      label: "Published / Scheduled At",
+      type: "date",
+      width: 170,
+      minWidth: 135,
+      sortable: true,
+      render: (value, row) => {
+        if (row.status === "scheduled" && row.scheduledAt) {
+          return (
+            <span
+              style={{
+                fontSize: "12px",
+                color: "#0369a1",
+                background: "#e0f2fe",
+                padding: "2px 8px",
+                borderRadius: "6px",
+                whiteSpace: "nowrap",
+                cursor: "pointer",
+              }}
+              title={`Scheduled for ${formatDisplayDateTime(row.scheduledAt)}`}
+              onClick={() => {
+                setScheduleBlog(row);
+                setScheduleModalOpen(true);
+              }}
+            >
+              ⏳ {formatDisplayDateTime(row.scheduledAt)}
+            </span>
+          );
+        }
+        const displayDate = value || row.publishedAt || row.scheduledAt;
+        return displayDate ? formatDisplayDateTime(displayDate) : "-";
+      }
+    },
+
+    {
       field: "createdAt",
       label: "Created Date",
       type: "date",
@@ -409,11 +557,14 @@ export default function BlogsTable() {
       width: 105,
       minWidth: 90,
       sortable: true,
-      render: (value, row) => (
-        <span className={`status-pill ${row.status}`}>
-          {value}
-        </span>
-      )
+      render: (value, row) => {
+        const displayStatus = row.status || value || "created";
+        return (
+          <span className={`status-pill ${displayStatus}`}>
+            {displayStatus}
+          </span>
+        );
+      }
     }
   ];
 
@@ -470,8 +621,8 @@ export default function BlogsTable() {
             searchPlaceholder="Search blogs by title or author"
             actions={tableActionsForRows}
             rowKey="id"
-            defaultPageSize={10}
-            pageSizeOptions={[10, 25, 50]}
+            defaultPageSize={20}
+            pageSizeOptions={[20, 30, 50]}
             breakpoint={768}
             enableFilters={true}
             showFilterButton={true}
@@ -506,6 +657,50 @@ export default function BlogsTable() {
         isOpen={detailsModalOpen}
         blog={detailsBlog}
         onClose={() => { setDetailsModalOpen(false); setDetailsBlog(null); }}
+      />
+
+      {/* ================= SCHEDULE MODAL ================= */}
+
+      <ScheduleBlogModal
+        isOpen={scheduleModalOpen}
+        blog={scheduleBlog}
+        isLoading={isActionLoading}
+        onClose={() => { setScheduleModalOpen(false); setScheduleBlog(null); }}
+        onSaveSchedule={async (isoString) => {
+          setIsActionLoading(true);
+          try {
+            await updateBlog(scheduleBlog.id, {
+              blog_status: "scheduled",
+              scheduled_at: isoString,
+              status: 1,
+            });
+            await refetch();
+            setScheduleModalOpen(false);
+            setScheduleBlog(null);
+            window.addSnackbar?.("Publishing schedule updated", "success");
+          } catch (error) {
+            window.addSnackbar?.(error.message || "Failed to update schedule", "error");
+          } finally {
+            setIsActionLoading(false);
+          }
+        }}
+        onPublishImmediately={scheduleBlog?.scheduledAt ? async () => {
+          setIsActionLoading(true);
+          try {
+            await updateBlog(scheduleBlog.id, {
+              blog_status: "published",
+              status: 1,
+            });
+            await refetch();
+            setScheduleModalOpen(false);
+            setScheduleBlog(null);
+            window.addSnackbar?.("Blog published immediately", "success");
+          } catch (error) {
+            window.addSnackbar?.(error.message || "Failed to publish immediately", "error");
+          } finally {
+            setIsActionLoading(false);
+          }
+        } : null}
       />
 
     </section>

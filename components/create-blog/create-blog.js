@@ -23,9 +23,14 @@ import {
   getSelectedLabel,
   resolveAuthorName,
   toSlug,
+  toIsoWithTimezone,
+  formatDisplayDateTime,
 } from "./createBlog.utils";
 import CreateBlogStepOne from "./CreateBlogStepOne";
 import CreateBlogStepTwo from "./CreateBlogStepTwo";
+import UnsavedChangesModal from "@/components/pdp-rich-editor-2/components/modals/UnsavedChangesModal";
+import ScheduleBlogModal from "@/assets/modals/ScheduleBlogModal/ScheduleBlogModal";
+import CalendarIcon from "@/assets/Images/icon/calenderICON.svg";
 
 export default function CreateBlog({ blogId = null }) {
 
@@ -38,9 +43,15 @@ export default function CreateBlog({ blogId = null }) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isLoadingBlog, setIsLoadingBlog] = useState(false);
   const [originalBlogMeta, setOriginalBlogMeta] = useState(null);
+  const [originalSlug, setOriginalSlug] = useState("");
+  const [isDirty, setIsDirty] = useState(false);
+  const [showUnsavedModal, setShowUnsavedModal] = useState(false);
+  const [showScheduleModal, setShowScheduleModal] = useState(false);
+  const [pendingNavAction, setPendingNavAction] = useState(null);
 
   const [formData, setFormData] = useState({
     title: "",
+    slug: "",
     subtitle: "",
     cover: null,
     coverName: "",
@@ -54,6 +65,9 @@ export default function CreateBlog({ blogId = null }) {
     contentDoc: defaultDoc(),
     content: "",
     blogStatus: "created",
+    scheduledAt: null,
+    isScheduled: false,
+    publishedAt: null,
   });
 
   const [dropdownState, setDropdownState] = useState({
@@ -168,6 +182,7 @@ export default function CreateBlog({ blogId = null }) {
   };
 
   const handleChange = (e) => {
+    setIsDirty(true);
     const { name, value } = e.target;
 
     setFormData((prev) => {
@@ -220,9 +235,31 @@ export default function CreateBlog({ blogId = null }) {
         };
       }
 
+      if (name === "slug") {
+        return {
+          ...prev,
+          slug: value,
+        };
+      }
+
       return {
         ...prev,
         [name]: value,
+      };
+    });
+  };
+
+  const handleSlugBlur = (e) => {
+    const rawVal = e?.target?.value !== undefined ? e.target.value : formData.slug;
+
+    setFormData((prev) => {
+      const val = rawVal !== undefined ? rawVal : prev.slug;
+      if (!val || !val.trim()) return prev;
+      const formatted = toSlug(val);
+      if (formatted === prev.slug) return prev;
+      return {
+        ...prev,
+        slug: formatted,
       };
     });
   };
@@ -245,6 +282,7 @@ export default function CreateBlog({ blogId = null }) {
         cover: url,
         coverName: file.name,
       }));
+      setIsDirty(true);
 
       window.addSnackbar?.("Cover image uploaded successfully", "success");
     } catch (error) {
@@ -253,10 +291,154 @@ export default function CreateBlog({ blogId = null }) {
     }
   };
 
-  const handleBack = () => {
-    router.push("/blog/blogs");
+  const handleEditorImageUpload = async (file) => {
+    try {
+      window.addSnackbar?.("Uploading image...", "info");
+      const { url } = await uploadCmsAsset(file, { appId });
+      window.addSnackbar?.("Image uploaded successfully", "success");
+      return {
+        src: url,
+        url,
+        width: 780,
+      };
+    } catch (err) {
+      console.error("Editor image upload failed:", err);
+      window.addSnackbar?.(err.message || "Image upload failed", "error");
+      throw err;
+    }
   };
 
+  // Browser beforeunload (tab close / refresh)
+  useEffect(() => {
+    const handleBeforeUnload = (e) => {
+      if (isDirty) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => {
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+    };
+  }, [isDirty]);
+
+  // Intercept all link clicks across the entire layout (e.g. sidebar navigation, top bar, breadcrumbs)
+  useEffect(() => {
+    const handleGlobalClick = (e) => {
+      if (!isDirty) return;
+
+      const anchor = e.target.closest("a[href]");
+      if (!anchor) return;
+
+      const targetHref = anchor.getAttribute("href");
+      if (!targetHref || targetHref.startsWith("#") || targetHref.startsWith("javascript:")) {
+        return;
+      }
+      if (anchor.target === "_blank") {
+        return;
+      }
+
+      // Intercept navigation
+      e.preventDefault();
+      e.stopPropagation();
+
+      setPendingNavAction(() => () => {
+        router.push(targetHref);
+      });
+      setShowUnsavedModal(true);
+    };
+
+    // Capture phase intercepts before Next.js Link handler
+    document.addEventListener("click", handleGlobalClick, true);
+    return () => {
+      document.removeEventListener("click", handleGlobalClick, true);
+    };
+  }, [isDirty, router]);
+
+  // Intercept browser back / forward navigation
+  useEffect(() => {
+    if (!isDirty) return;
+
+    window.history.pushState({ isNavGuard: true }, "", window.location.href);
+
+    const handlePopState = () => {
+      if (isDirty) {
+        window.history.pushState({ isNavGuard: true }, "", window.location.href);
+        setPendingNavAction(() => () => {
+          setIsDirty(false);
+          window.history.back();
+        });
+        setShowUnsavedModal(true);
+      }
+    };
+
+    window.addEventListener("popstate", handlePopState);
+    return () => {
+      window.removeEventListener("popstate", handlePopState);
+    };
+  }, [isDirty]);
+
+  const handleSafeNavigation = (action) => {
+    if (isDirty) {
+      setPendingNavAction(() => action);
+      setShowUnsavedModal(true);
+    } else {
+      action();
+    }
+  };
+
+  const handleBack = () => {
+    handleSafeNavigation(() => router.push("/blog/blogs"));
+  };
+
+  const handleStepChange = (targetStep) => {
+    handleSafeNavigation(() => setStep(targetStep));
+  };
+
+  const handleModalSaveDraft = async () => {
+    const success = await submitBlog("draft", false);
+    if (success !== false) {
+      setIsDirty(false);
+      setShowUnsavedModal(false);
+      if (pendingNavAction) {
+        const action = pendingNavAction;
+        setPendingNavAction(null);
+        action();
+      }
+    }
+  };
+
+  const handleModalLeaveWithoutSaving = () => {
+    setIsDirty(false);
+    setShowUnsavedModal(false);
+    if (pendingNavAction) {
+      const action = pendingNavAction;
+      setPendingNavAction(null);
+      action();
+    }
+  };
+
+  const handleModalCancel = () => {
+    setShowUnsavedModal(false);
+    setPendingNavAction(null);
+  };
+
+  const getSavedSlugFromResponse = (response) =>
+    response?.slug ||
+    response?.data?.slug ||
+    response?.data?.data?.slug ||
+    response?.blog?.slug ||
+    response?.data?.blog?.slug ||
+    response?.result?.slug ||
+    response?.data?.result?.slug ||
+    "";
+
+  const isAcceptedSavedSlug = (savedSlug, requestedSlug) => {
+    const saved = toSlug(savedSlug || "");
+    const requested = toSlug(requestedSlug || "");
+
+    return saved === requested || new RegExp(`^${requested.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}-\\d+$`).test(saved);
+  };
 
   const buildBlogPayload = (statusOverride) => {
     const currentUserName = resolveAuthorName();
@@ -264,6 +446,25 @@ export default function CreateBlog({ blogId = null }) {
       originalBlogMeta?.authorName ||
       originalBlogMeta?.createdBy ||
       currentUserName;
+
+    const scheduledIso = toIsoWithTimezone(formData.scheduledAt);
+    const scheduledTime = scheduledIso ? new Date(scheduledIso).getTime() : NaN;
+    const isFutureSchedule =
+      Boolean(formData.isScheduled && scheduledIso) &&
+      !Number.isNaN(scheduledTime) &&
+      scheduledTime > Date.now();
+
+    const determinedStatus =
+      statusOverride === "draft"
+        ? "draft"
+        : statusOverride === "published"
+        ? "published"
+        : isEdit
+        ? formData.blogStatus || "created"
+        : isFutureSchedule
+        ? "scheduled"
+        : "published";
+    const slugValue = toSlug(formData.slug?.trim() ? formData.slug : formData.title);
 
     const payload = {
       app_id: appId,
@@ -274,12 +475,11 @@ export default function CreateBlog({ blogId = null }) {
       blog_title: formData.title?.trim(),
       description: formData.content || "",
       time_to_read: estimateReadTime(formData.content || formData.subtitle),
-      blog_status: statusOverride || formData.blogStatus || "created",
+      blog_status: determinedStatus,
       carousel_status: 1,
       view_count: 0,
       img_1: formData.cover || "",
       img_2: "",
-      slug: toSlug(formData.title),
       obj_1: formData.subtitle || "",
       obj_2: getDropdownLabel("country", formData.country),
       obj_3: getDropdownLabel("state", formData.state),
@@ -288,11 +488,20 @@ export default function CreateBlog({ blogId = null }) {
       status: 1,
     };
 
+    if (determinedStatus === "scheduled" && scheduledIso) {
+      payload.scheduled_at = scheduledIso;
+    }
+
+    if (formData.publishedAt) {
+      payload.published_at = formData.publishedAt;
+    }
+
     if (isEdit) {
       payload.author_name = originalAuthorName;
       payload.created_by = originalBlogMeta?.createdBy || originalAuthorName;
       payload.updated_by = currentUserName;
     } else {
+      payload.slug = slugValue;
       payload.author_name = currentUserName;
       payload.created_by = currentUserName;
     }
@@ -303,7 +512,7 @@ export default function CreateBlog({ blogId = null }) {
   const submitBlog = async (statusOverride, navigateOnSuccess = true) => {
     if (!formData.title?.trim()) {
       window.addSnackbar?.("Blog title is required", "error");
-      return;
+      return false;
     }
 
     setIsSubmitting(true);
@@ -311,15 +520,52 @@ export default function CreateBlog({ blogId = null }) {
     try {
       const payload = buildBlogPayload(statusOverride);
 
+      let response;
+      let savedSlug = "";
+
       if (isEdit) {
-        await updateBlog(normalizedBlogId, payload);
+        const requestedSlug = toSlug(formData.slug || "");
+        const originalComparableSlug = toSlug(originalSlug || "");
+        const shouldUpdateSlug = requestedSlug !== originalComparableSlug;
+
+        response = await updateBlog(normalizedBlogId, payload);
+
+        if (shouldUpdateSlug) {
+          if (!requestedSlug) {
+            throw new Error("Blog slug is required");
+          }
+
+          const slugResponse = await updateBlog(normalizedBlogId, {
+            slug: requestedSlug,
+          });
+          savedSlug = getSavedSlugFromResponse(slugResponse) || requestedSlug;
+        }
+
+        const refreshedBlog = await getBlogById(normalizedBlogId);
+
+        if (!refreshedBlog) {
+          throw new Error("Blog update could not be verified. Please refresh and try again.");
+        }
+
+        savedSlug = refreshedBlog?.slug || "";
+
+        if (!isAcceptedSavedSlug(savedSlug, requestedSlug)) {
+          throw new Error(
+            `Slug update was not saved. Requested "${requestedSlug}", but saved slug is "${savedSlug || originalSlug}".`
+          );
+        }
       } else {
-        await createBlog(payload);
+        response = await createBlog(payload);
+        savedSlug = getSavedSlugFromResponse(response) || payload.slug;
       }
+
+      setIsDirty(false);
+      setOriginalSlug(savedSlug || "");
 
       setFormData((prev) => ({
         ...prev,
         blogStatus: payload.blog_status,
+        slug: savedSlug || prev.slug,
       }));
 
       window.addSnackbar?.(
@@ -328,11 +574,14 @@ export default function CreateBlog({ blogId = null }) {
       );
 
       if (navigateOnSuccess) {
+        router.refresh();
         router.push("/blog/blogs");
       }
+      return true;
     } catch (error) {
       console.error("Blog save failed:", error);
       window.addSnackbar?.(error.message || "Failed to save blog", "error");
+      return false;
     } finally {
       setIsSubmitting(false);
     }
@@ -342,7 +591,7 @@ export default function CreateBlog({ blogId = null }) {
     let mounted = true;
 
     async function loadEditBlog() {
-      if (!isEdit || !blogId) {
+      if (!isEdit || !normalizedBlogId) {
         return;
       }
 
@@ -436,9 +685,15 @@ export default function CreateBlog({ blogId = null }) {
           : [];
         const resolvedCityValue = resolveSelectedValue(savedLocation.city, cityOptions);
 
+        const scheduledAt = blog.scheduled_at || blog.scheduledAt || null;
+        const publishedAt = blog.published_at || blog.publishedAt || null;
+
+        const loadedSlug = blog.slug || "";
+
         setFormData((prev) => ({
           ...prev,
           title: blog.blog_title || "",
+          slug: loadedSlug,
           subtitle: blog.obj_1 || "",
           cover: blog.img_1 || null,
           coverName: extractFileName(blog.img_1),
@@ -452,7 +707,12 @@ export default function CreateBlog({ blogId = null }) {
           content: blog.description || "",
           contentDoc: blog.description ? htmlToDoc(blog.description) : defaultDoc(),
           blogStatus: blog.blog_status || "created",
+          scheduledAt: scheduledAt,
+          isScheduled: Boolean(scheduledAt),
+          publishedAt: publishedAt,
         }));
+        setOriginalSlug(loadedSlug);
+        setIsDirty(false);
 
         const [cluster, category, subCategory] = await Promise.all([
           groupId ? getClusterById(groupId) : null,
@@ -525,7 +785,7 @@ export default function CreateBlog({ blogId = null }) {
           {step === 2 && (
             <button 
               className="back-button"
-              onClick={() => setStep(1)}
+              onClick={() => handleStepChange(1)}
             >
               ← {isEdit ? "Edit Blog" : "Create Blog"}
             </button>
@@ -545,7 +805,7 @@ export default function CreateBlog({ blogId = null }) {
         <div className="right-section">
 
           {step === 2 && (
-            <PdpButton variant="outline" size="sm" onClick={() => setStep(1)}>
+            <PdpButton variant="outline" size="sm" onClick={() => handleStepChange(1)}>
               ← Back
             </PdpButton>
           )}
@@ -559,6 +819,24 @@ export default function CreateBlog({ blogId = null }) {
             Save as draft
           </PdpButton>
 
+          {step === 2 && (
+            <PdpButton
+              variant="outline"
+              size="sm"
+              icon={CalendarIcon}
+              iconPosition="left"
+              onClick={() => setShowScheduleModal(true)}
+              disabled={isSubmitting || isLoadingBlog}
+              title={
+                formData.scheduledAt
+                  ? `Scheduled for ${formatDisplayDateTime(formData.scheduledAt)}`
+                  : "Schedule publishing date and time"
+              }
+            >
+              Schedule
+            </PdpButton>
+          )}
+
           {step === 1 && (
             <PdpButton variant="primary" size="sm" onClick={() => setStep(2)}>
               Next →
@@ -569,10 +847,10 @@ export default function CreateBlog({ blogId = null }) {
             <PdpButton 
               variant="primary" 
               size="sm"
-              onClick={() => submitBlog(undefined, true)}
+              onClick={() => submitBlog(isEdit ? undefined : "published", true)}
               disabled={isSubmitting || isLoadingBlog}
             >
-              {isSubmitting ? "Saving..." : isEdit ? "Update" : "Create"}
+              {isSubmitting ? "Saving..." : isEdit ? "Update" : "Publish"}
             </PdpButton>
           )}
 
@@ -588,6 +866,7 @@ export default function CreateBlog({ blogId = null }) {
           dropdownState={dropdownState}
           getSelectedLabel={getDropdownLabel}
           handleChange={handleChange}
+          handleSlugBlur={handleSlugBlur}
           handleCoverUpload={handleCoverUpload}
           loadDropdown={loadDropdown}
           addDropdownOption={addDropdownOption}
@@ -600,20 +879,75 @@ export default function CreateBlog({ blogId = null }) {
       {step === 2 && (
         <CreateBlogStepTwo
           contentDoc={formData.contentDoc}
-          onDocChange={(doc) =>
+          onDocChange={(doc) => {
+            setIsDirty(true);
             setFormData((prev) => ({
               ...prev,
               contentDoc: doc,
-            }))
-          }
-          onHtmlChange={(html) =>
+            }));
+          }}
+          onHtmlChange={(html) => {
+            setIsDirty(true);
             setFormData((prev) => ({
               ...prev,
               content: html,
-            }))
-          }
+            }));
+          }}
+          onDirtyChange={(dirty) => {
+            if (dirty) setIsDirty(true);
+          }}
+          onUploadImage={handleEditorImageUpload}
         />
       )}
+
+      {/* UNSAVED CHANGES MODAL */}
+      <UnsavedChangesModal
+        open={showUnsavedModal}
+        isSaving={isSubmitting}
+        onSaveDraft={handleModalSaveDraft}
+        onLeaveWithoutSaving={handleModalLeaveWithoutSaving}
+        onCancel={handleModalCancel}
+      />
+
+      {/* SCHEDULE MODAL */}
+      <ScheduleBlogModal
+        isOpen={showScheduleModal}
+        blog={{
+          title: formData.title || (isEdit ? "Edit Blog" : "Create Blog"),
+          scheduledAt: formData.scheduledAt,
+        }}
+        onClose={() => setShowScheduleModal(false)}
+        onSaveSchedule={(isoString) => {
+          setFormData((prev) => ({
+            ...prev,
+            scheduledAt: isoString,
+            isScheduled: true,
+          }));
+          setIsDirty(true);
+          setShowScheduleModal(false);
+          window.addSnackbar?.(
+            `Publishing scheduled for ${formatDisplayDateTime(isoString)}`,
+            "success"
+          );
+        }}
+        onPublishImmediately={
+          formData.scheduledAt
+            ? () => {
+                setFormData((prev) => ({
+                  ...prev,
+                  scheduledAt: null,
+                  isScheduled: false,
+                }));
+                setIsDirty(true);
+                setShowScheduleModal(false);
+                window.addSnackbar?.(
+                  "Schedule removed. Blog will be published immediately upon submission.",
+                  "info"
+                );
+              }
+            : undefined
+        }
+      />
 
     </div>
   );

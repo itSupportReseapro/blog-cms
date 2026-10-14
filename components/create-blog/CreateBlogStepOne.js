@@ -1,6 +1,7 @@
 import PdpTextbox1 from "@/assets/textbox/PdpTextbox1";
 import ApiDropdownField from "./ApiDropdownField";
 import { DROPDOWN_FIELDS } from "./createBlog.constants";
+import { useState } from "react";
 
 export default function CreateBlogStepOne({
   formData,
@@ -8,20 +9,57 @@ export default function CreateBlogStepOne({
   dropdownState,
   getSelectedLabel,
   handleChange,
+  handleSlugBlur,
   handleCoverUpload,
   loadDropdown,
   addDropdownOption,
 }) {
+  const [isSlugFocused, setIsSlugFocused] = useState(false);
+  const hasSlugValue = formData.slug !== undefined && formData.slug !== null && formData.slug !== "";
+
   return (
     <div className="step-one">
-      <PdpTextbox1
-        label="Blog Title"
-        name="title"
-        id="title"
-        placeholder="Enter blog title"
-        value={formData.title}
-        onChange={handleChange}
-      />
+      <div className="grid-2 blog-title-slug-row">
+        <PdpTextbox1
+          label="Blog Title"
+          name="title"
+          id="title"
+          placeholder="Enter blog title"
+          value={formData.title}
+          onChange={handleChange}
+        />
+
+        <div className="slug-field">
+          <div
+            className={`pdp-textbox-container ${
+              isSlugFocused || hasSlugValue ? "focused" : ""
+            }`}
+          >
+            <label className="pdp-textbox-label" htmlFor="slug">
+              Blog Slug
+            </label>
+            <input
+              type="text"
+              name="slug"
+              id="slug"
+              className="pdp-textbox-input"
+              placeholder={isSlugFocused ? "custom-blog-url" : ""}
+              value={formData.slug || ""}
+              onChange={handleChange}
+              onFocus={() => setIsSlugFocused(true)}
+              onBlur={(event) => {
+                setIsSlugFocused(false);
+                handleSlugBlur(event);
+              }}
+              autoComplete="off"
+            />
+          </div>
+
+          <span className="helper-text">
+            Leave blank to generate from the blog title.
+          </span>
+        </div>
+      </div>
 
       <div className="grid-2">
         <PdpTextbox1

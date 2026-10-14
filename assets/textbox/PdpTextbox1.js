@@ -13,6 +13,7 @@ const PdpTextbox1 = ({
   value,
   onChange = () => {},
   onFocus,
+  onBlur,
   placeholder,  
   type = "text",
   name,
@@ -122,11 +123,12 @@ const PdpTextbox1 = ({
     onChange({ target: { name, value: newValue } });
   };
 
-  const handleBlur = () => {
+  const handleBlur = (e) => {
     setIsFocused(false);
 
     // File inputs dispatch their own onChange payload; avoid blur re-dispatches.
     if (type === "file") {
+      onBlur?.(e);
       return;
     }
 
@@ -146,6 +148,7 @@ const PdpTextbox1 = ({
     const transformedValue =
       type === "gst" || type === "pan" ? localValue.toUpperCase() : localValue;
     onChange({ target: { name, value: transformedValue } });
+    onBlur?.(e);
   };
 
   const handleFocus = (e) => {

@@ -220,6 +220,11 @@
   color: var(--Orange);
 }
 
+.blog-modal .status-pill.scheduled {
+  background: #e0f2fe;
+  color: #0369a1;
+}
+
 .blog-modal .status-pill.created {
   background: var(--PrimaryPastel);
   color: var(--Primary);

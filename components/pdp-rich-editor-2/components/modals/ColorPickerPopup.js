@@ -160,7 +160,9 @@ export default function ColorPickerPopup({
     <div
       className="re-256-color-picker"
       style={position}
-      onMouseDown={(e) => e.stopPropagation()}
+      onMouseDown={(e) => {
+        e.stopPropagation();
+      }}
     >
       <div className="re-256-color-header">
         <span className="re-256-color-title">{title}</span>
@@ -192,11 +194,11 @@ export default function ColorPickerPopup({
 
       {/* 256 Color Palette Grid */}
       <div className="re-256-color-grid">
-        {PALETTE_256.map((color) => {
+        {PALETTE_256.map((color, index) => {
           const isSelected = !isNone && value?.toLowerCase() === color.toLowerCase();
           return (
             <button
-              key={color}
+              key={`${color}-${index}`}
               type="button"
               className={["re-256-color-swatch", isSelected ? "is-selected" : ""].filter(Boolean).join(" ")}
               style={{ backgroundColor: color }}

@@ -45,6 +45,7 @@ export {
   indentBlock,
   toggleInlineMark,
   setBlockType,
+  setSemanticRole,
   toggleList,
   setLink,
   unsetLink,

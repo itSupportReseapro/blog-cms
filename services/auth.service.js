@@ -2,8 +2,13 @@ import authClient from "@/lib/authAxios";
 import axios from "axios";
 import {
   decodeJwtPayload,
+  COOKIE_ONLY_AUTH_TOKEN,
+  getAccessTokenFromCookies,
+  getRefreshTokenFromCookies,
+  getStoredAuthUser,
   normalizeAccessToken,
   normalizeAuthUser,
+  pickRefreshTokenString,
   pickTokenString,
 } from "@/lib/authTokens";
 import { resolveUploadUrl } from "@/services/cms.service";
@@ -100,16 +105,6 @@ async function getWithFallback(paths) {
   throw lastError || new Error("Auth endpoint not found");
 }
 
-function getStoredAuthUser() {
-  if (typeof window === "undefined") return null;
-
-  try {
-    return JSON.parse(sessionStorage.getItem("authUser") || "null");
-  } catch {
-    return null;
-  }
-}
-
 function resolveProfileId(userOrId = null) {
   if (typeof userOrId === "number") return userOrId;
   if (typeof userOrId === "string" && /^\d+$/.test(userOrId)) return userOrId;
@@ -120,7 +115,7 @@ function resolveProfileId(userOrId = null) {
   if (directId) return directId;
 
   if (typeof window !== "undefined") {
-    const jwtPayload = decodeJwtPayload(sessionStorage.getItem("authToken"));
+    const jwtPayload = decodeJwtPayload(getAccessTokenFromCookies());
     const jwtUserId = jwtPayload?.id || jwtPayload?.user_id;
 
     if (typeof jwtUserId === "number" || (typeof jwtUserId === "string" && /^\d+$/.test(jwtUserId))) {
@@ -163,8 +158,6 @@ export async function loginUser({ email, password }) {
     });
     const payload = response.data ?? {};
 
-    console.log("Login response:", payload);
-
     // Extract data from nested structure: { ok, message, data: { accessToken, refreshToken } }
     const data = payload.data ?? payload;
     
@@ -174,14 +167,20 @@ export async function loginUser({ email, password }) {
       data?.token,
       payload?.accessToken,
       payload?.access_token,
-      payload?.token
+      payload?.token,
+      getAccessTokenFromCookies()
     );
     const refreshToken =
-      pickTokenString(
+      pickRefreshTokenString(
+        data,
+        payload,
         data?.refreshToken,
         data?.refresh_token,
+        data?.refresh,
         payload?.refreshToken,
-        payload?.refresh_token
+        payload?.refresh_token,
+        payload?.refresh,
+        getRefreshTokenFromCookies()
       ) || null;
     
     const rawUser = payload.user ?? data.user ?? {
@@ -199,7 +198,12 @@ export async function loginUser({ email, password }) {
     const user = normalizeAuthUser(rawUser, token, rawUser?.email ?? email);
 
     if (!token) {
-      throw new Error(payload.message || "Login failed: token missing in response");
+      return {
+        token: COOKIE_ONLY_AUTH_TOKEN,
+        accessToken: COOKIE_ONLY_AUTH_TOKEN,
+        refreshToken,
+        user,
+      };
     }
 
     return {
@@ -462,7 +466,7 @@ export async function changePassword(currentPassword, newPassword) {
     const baseUrl = String(resolveAuthBaseUrl()).replace(/\/$/, "");
     const accessToken =
       typeof window !== "undefined"
-        ? normalizeAccessToken(sessionStorage.getItem("authToken"))
+        ? normalizeAccessToken(getAccessTokenFromCookies())
         : "";
 
     if (!baseUrl) {
@@ -473,10 +477,14 @@ export async function changePassword(currentPassword, newPassword) {
     }
 
     if (!accessToken) {
-      return {
-        error: true,
-        message: "Authentication token missing. Please login again.",
-      };
+      console.warn("Access token cookie is not readable; sending change password with credentials only");
+    }
+
+    const headers = {
+      "Content-Type": "application/json",
+    };
+    if (accessToken) {
+      headers.Authorization = `Bearer ${accessToken}`;
     }
 
     const response = await axios.put(
@@ -486,10 +494,8 @@ export async function changePassword(currentPassword, newPassword) {
         new_password: newPassword,
       },
       {
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          "Content-Type": "application/json",
-        },
+        headers,
+        withCredentials: true,
       }
     );
 
@@ -504,26 +510,16 @@ export async function changePassword(currentPassword, newPassword) {
 
 export async function logoutUser() {
   try {
-    // Get tokens from session storage with multiple key variations
-    const accessToken = typeof window !== "undefined" ? sessionStorage.getItem("authToken") : null;
-    let refreshToken = typeof window !== "undefined" ? sessionStorage.getItem("refreshToken") : null;
-    
-    // Try alternative key names if not found
-    if (!refreshToken && typeof window !== "undefined") {
-      refreshToken = sessionStorage.getItem("refresh_token") || 
-                     sessionStorage.getItem("refreshToken") ||
-                     sessionStorage.getItem("REFRESH_TOKEN");
-    }
+    // Get tokens from auth cookies only.
+    const accessToken = typeof window !== "undefined" ? getAccessTokenFromCookies() : null;
+    const refreshToken = typeof window !== "undefined" ? getRefreshTokenFromCookies() : null;
     
     if (!refreshToken) {
-      console.warn("No refresh token found in sessionStorage, attempting logout anyway");
+      console.warn("No refresh token cookie found, attempting logout anyway");
     }
     
     if (!accessToken) {
-      console.warn("No access token found, proceeding with client-side logout only");
-      return {
-        message: "Logout successful",
-      };
+      console.warn("No readable access token cookie found, attempting cookie logout anyway");
     }
 
     // Determine the base URL
@@ -549,37 +545,33 @@ export async function logoutUser() {
     const logoutClient = axios.create({
       baseURL: String(baseURL).replace(/\/$/, ""),
       timeout: 5000, // 5 second timeout
+      withCredentials: true,
     });
 
     // Prepare logout payload - include refresh token in the expected format
     const logoutPayload = refreshToken ? { refreshToken } : {};
 
-    console.log("[logoutUser] Attempting logout with:", {
-      hasAccessToken: !!accessToken,
-      hasRefreshToken: !!refreshToken,
-      accessTokenPreview: accessToken ? accessToken.substring(0, 20) + "..." : null,
-      refreshTokenPreview: refreshToken ? refreshToken.substring(0, 20) + "..." : null,
-      endpoint: baseURL,
-      payload: logoutPayload,
-    });
-
     try {
+      const headers = { "Content-Type": "application/json" };
+      if (accessToken) {
+        headers.Authorization = `Bearer ${accessToken}`;
+      }
       const response = await logoutClient.post("/auth/logout", logoutPayload, {
-        headers: {
-          "Authorization": `Bearer ${accessToken}`,
-          "Content-Type": "application/json",
-        },
+        headers,
+        withCredentials: true,
       });
       console.log("[logoutUser] Logout successful, response:", response.data);
       return response.data;
     } catch (logoutError) {
       // Try fallback endpoint
       try {
+        const headers = { "Content-Type": "application/json" };
+        if (accessToken) {
+          headers.Authorization = `Bearer ${accessToken}`;
+        }
         const fallbackResponse = await logoutClient.post("/logout", logoutPayload, {
-          headers: {
-            "Authorization": `Bearer ${accessToken}`,
-            "Content-Type": "application/json",
-          },
+          headers,
+          withCredentials: true,
         });
         console.log("[logoutUser] Logout successful with fallback, response:", fallbackResponse.data);
         return fallbackResponse.data;

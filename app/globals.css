@@ -104,7 +104,7 @@
   --gradient-primary-soft: linear-gradient(180deg, rgba(4, 102, 200, 0.04) 0%, rgba(245, 247, 250, 0) 120px);
 
   /* Layout + Modal System */
-  --navbar-height: 100px;
+  --navbar-height: 56px;
   --cms-shell-height: 100dvh;
   --modal-overlay-padding: 24px;
   --modal-padding: 24px;

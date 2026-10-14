@@ -25,8 +25,8 @@ export function normalizeTable(table) {
       const cellId = cell.id || createId("cell");
       const isHeader = cell.type === "tableHeader" || (attrs.headerRows > 0 && rIdx < attrs.headerRows);
       const cellAttrs = {
-        rowSpan: 1,
-        colSpan: 1,
+        rowSpan: Math.max(1, parseInt(cell.attrs?.rowSpan || 1, 10)),
+        colSpan: Math.max(1, parseInt(cell.attrs?.colSpan || 1, 10)),
         width: null,
         minWidth: 84,
         minHeight: null,

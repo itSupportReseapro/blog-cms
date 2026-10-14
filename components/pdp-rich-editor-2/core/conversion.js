@@ -19,16 +19,30 @@ export function escapeAttr(s) {
 
 export function normalizeHexColor(c) {
   const s = String(c || "").trim();
-  if (/^#[0-9a-fA-F]{6}$/.test(s)) return s.toLowerCase();
+  
+  // Log if this looks like it's processing a style color
+  if (s.includes('ff') || s.includes('255')) {
+    console.log("[normalizeHexColor] Input:", s);
+  }
+  
+  if (/^#[0-9a-fA-F]{6}$/.test(s)) {
+    const result = s.toLowerCase();
+    if (s.includes('ff')) console.log("[normalizeHexColor] Matched hex6, returning:", result);
+    return result;
+  }
   if (/^#[0-9a-fA-F]{3}$/.test(s)) {
     const r = s[1], g = s[2], b = s[3];
-    return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+    const result = `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+    if (s.includes('f')) console.log("[normalizeHexColor] Matched hex3, returning:", result);
+    return result;
   }
 
   const rgb = s.match(/^rgba?\((\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*[\d.]+)?\)$/i);
   if (rgb) {
     const toHex = (n) => Number(n).toString(16).padStart(2, "0");
-    return `#${toHex(rgb[1])}${toHex(rgb[2])}${toHex(rgb[3])}`.toLowerCase();
+    const result = `#${toHex(rgb[1])}${toHex(rgb[2])}${toHex(rgb[3])}`.toLowerCase();
+    if (s.includes('255')) console.log("[normalizeHexColor] Matched RGB, returning:", result);
+    return result;
   }
 
   const named = {
@@ -54,6 +68,67 @@ export function normalizeFontSize(size) {
   if (pt) return `${Math.round(Number(pt[1]) * 96 / 72)}px`;
 
   return "";
+}
+
+function normalizeCssLength(value) {
+  const s = String(value || "").trim().toLowerCase();
+  if (!s || s === "auto") return "";
+  if (s === "0") return "0px";
+  if (/^-?\d+(?:\.\d+)?px$/.test(s)) return `${Math.round(parseFloat(s))}px`;
+  if (/^-?\d+(?:\.\d+)?pt$/.test(s)) return `${Math.round(parseFloat(s) * 96 / 72)}px`;
+  if (/^-?\d+(?:\.\d+)?in$/.test(s)) return `${Math.round(parseFloat(s) * 96)}px`;
+  if (/^-?\d+(?:\.\d+)?cm$/.test(s)) return `${Math.round(parseFloat(s) * 96 / 2.54)}px`;
+  if (/^-?\d+(?:\.\d+)?mm$/.test(s)) return `${Math.round(parseFloat(s) * 96 / 25.4)}px`;
+  if (/^-?\d+(?:\.\d+)?em$/.test(s)) return s;
+  return "";
+}
+
+function normalizeLineHeight(value) {
+  const s = String(value || "").trim().toLowerCase();
+  if (!s) return "";
+  if (/^\d+(?:\.\d+)?$/.test(s)) return s;
+  return normalizeCssLength(s);
+}
+
+function normalizeFontFamily(value) {
+  return String(value || "")
+    .split(",")
+    .map((part) => part.trim().replace(/^["']|["']$/g, ""))
+    .filter((part) => /^[a-z0-9 _.-]+$/i.test(part))
+    .slice(0, 4)
+    .map((part) => (/\s/.test(part) ? `"${part}"` : part))
+    .join(", ");
+}
+
+function normalizeBlockStyle(style = {}) {
+  const out = {};
+  const marginTop = normalizeCssLength(style.marginTop);
+  const marginRight = normalizeCssLength(style.marginRight);
+  const marginBottom = normalizeCssLength(style.marginBottom);
+  const marginLeft = normalizeCssLength(style.marginLeft);
+  const lineHeight = normalizeLineHeight(style.lineHeight);
+  const fontFamily = normalizeFontFamily(style.fontFamily);
+
+  if (marginTop) out.marginTop = marginTop;
+  if (marginRight) out.marginRight = marginRight;
+  if (marginBottom) out.marginBottom = marginBottom;
+  if (marginLeft) out.marginLeft = marginLeft;
+  if (lineHeight) out.lineHeight = lineHeight;
+  if (fontFamily) out.fontFamily = fontFamily;
+
+  return out;
+}
+
+function blockStyleToCSS(style = {}) {
+  const normalized = normalizeBlockStyle(style);
+  return [
+    normalized.marginTop ? `margin-top:${escapeAttr(normalized.marginTop)}` : null,
+    normalized.marginRight ? `margin-right:${escapeAttr(normalized.marginRight)}` : null,
+    normalized.marginBottom ? `margin-bottom:${escapeAttr(normalized.marginBottom)}` : null,
+    normalized.marginLeft ? `margin-left:${escapeAttr(normalized.marginLeft)}` : null,
+    normalized.lineHeight ? `line-height:${escapeAttr(normalized.lineHeight)}` : null,
+    normalized.fontFamily ? `font-family:${escapeAttr(normalized.fontFamily)}` : null,
+  ].filter(Boolean);
 }
 
 function hexToRgb(hex) {
@@ -99,6 +174,7 @@ export function getTableHeaderPresentation(headerColor, theme = "blue") {
 
 export function marksWrap(html, marks) {
   const link = marks.find((m) => m.type === "a" && m.href);
+  const citation = link?.href?.startsWith("pdp-citation:") ? link.href : "";
   const color = marks.find((m) => m.type === "color" && m.value);
   const background = marks.find((m) => m.type === "background" && m.value);
   const fontSize = marks.find((m) => m.type === "fontSize" && m.value);
@@ -120,7 +196,9 @@ export function marksWrap(html, marks) {
   if (background?.value) inlineStyles.push(`background-color:${escapeAttr(background.value)}`);
   if (fontSize?.value) inlineStyles.push(`font-size:${escapeAttr(fontSize.value)}`);
   if (inlineStyles.length) out = `<span style="${inlineStyles.join(";")};">${out}</span>`;
-  if (link?.href) {
+  if (citation) {
+    out = `<span data-pdp-citation="${escapeAttr(citation)}">${out}</span>`;
+  } else if (link?.href) {
     out = `<a href="${escapeAttr(link.href)}" target="_blank" rel="noopener noreferrer">${out}</a>`;
   }
   return out;
@@ -131,6 +209,10 @@ export function marksWrap(html, marks) {
 export function docToEditableHTML(doc) {
   const d = normalizeDoc(doc);
   const INLINE_CARET_GUARD = "\uFEFF";
+  const metadataAttrs = (block) => [
+    block.id ? `data-node-id="${escapeAttr(block.id)}"` : "",
+    block.semanticRole ? `data-semantic-role="${escapeAttr(block.semanticRole)}"` : "",
+  ].filter(Boolean).join(" ");
 
   const renderRunText = (text) => {
     const value = String(text ?? "");
@@ -138,7 +220,11 @@ export function docToEditableHTML(doc) {
 
     return value
       .split("\n")
-      .map((part) => escapeHtml(part === "" ? "\u200B" : part))
+      .map((part) => {
+        if (part === "") return "\u200B";
+        const escaped = escapeHtml(part);
+        return escaped.replace(/(^ +| +$)/g, (spaces) => spaces.replaceAll(" ", "&nbsp;"));
+      })
       .join("<br/>");
   };
 
@@ -196,13 +282,13 @@ export function docToEditableHTML(doc) {
 
     if (b.type === "image") {
       const align = ["left", "center", "right"].includes(b.align) ? b.align : "center";
-      const width = Math.max(80, Number(b.width) || 600);
+      const width = Math.max(780, Number(b.width) || 780);
       const wrap = b.wrap || "break-text";
 
       blocks.push(
         `<figure class="re-image-block re-image-block--${align}" data-re-node="image" data-id="${escapeAttr(
           b.id
-        )}" data-src="${escapeAttr(b.src)}" data-alt="${escapeAttr(
+        )}" ${metadataAttrs(b)} data-src="${escapeAttr(b.src)}" data-alt="${escapeAttr(
           b.alt || ""
         )}" data-caption="${escapeAttr(b.caption || "")}" data-width="${width}" data-align="${align}" data-wrap="${escapeAttr(
           wrap
@@ -236,6 +322,7 @@ export function docToEditableHTML(doc) {
 
     if (b.type === "table") {
       const theme = b.attrs?.theme || (b.theme === "plain" ? "plain" : "blue");
+      const alignment = b.attrs?.alignment || "left";
       const tableId = b.id || createId("table");
       const rows = (b.rows || []).map((row, rIdx) => {
         const rowId = row.id || createId("row");
@@ -258,7 +345,7 @@ export function docToEditableHTML(doc) {
         }).join("");
         return `<tr data-row-id="${escapeAttr(rowId)}">${cells}</tr>`;
       }).join("");
-      blocks.push(`<table class="re-content-table" data-table-id="${escapeAttr(tableId)}" data-theme="${theme}"><tbody>${rows}</tbody></table>`);
+      blocks.push(`<table class="re-content-table" data-table-id="${escapeAttr(tableId)}" ${metadataAttrs(b)} data-theme="${theme}" data-alignment="${alignment}"><tbody>${rows}</tbody></table>`);
       i++;
       continue;
     }
@@ -278,7 +365,7 @@ export function docToEditableHTML(doc) {
         const indent = Number.isFinite(li.indent) ? li.indent : 0;
         const ml = indent ? `margin-left:${indent * 24}px;` : "";
         const inner = inlineRuns(li.content) || "<br/>";
-        items.push(`<li style="text-align:${align};${ml}">${inner}</li>`);
+        items.push(`<li ${metadataAttrs(li)} style="text-align:${align};${ml}">${inner}</li>`);
         j++;
       }
 
@@ -289,16 +376,21 @@ export function docToEditableHTML(doc) {
 
     const align = b.align || "left";
     const indent = Number.isFinite(b.indent) ? b.indent : 0;
-    const ml = indent ? `margin-left:${indent * 24}px;` : "";
+    const ml = indent ? `margin-left:${indent * 24}px` : "";
+    const blockStyles = [
+      `text-align:${align}`,
+      ...blockStyleToCSS(b.blockStyle),
+      ml,
+    ].filter(Boolean).join(";");
     const inner = inlineRuns(b.content) || "<br/>";
 
     if (b.type === "h") {
       const lvl = [1, 2, 3].includes(b.level) ? b.level : 2;
-      blocks.push(`<h${lvl} style="text-align:${align};${ml}">${inner}</h${lvl}>`);
+      blocks.push(`<h${lvl} ${metadataAttrs(b)} style="${blockStyles}">${inner}</h${lvl}>`);
     } else if (b.type === "code") {
       blocks.push(`<pre class="re-code-block">${inner}</pre>`);
     } else {
-      blocks.push(`<p style="text-align:${align};${ml}">${inner}</p>`);
+      blocks.push(`<p ${metadataAttrs(b)} style="${blockStyles}">${inner}</p>`);
     }
 
     i++;
@@ -313,6 +405,7 @@ export function htmlToDoc(html) {
   const parser = new DOMParser();
   const doc = parser.parseFromString(html || "", "text/html");
   const body = doc.body;
+  const headingRoleAllowList = new Set(["body", "article-title"]);
 
   const blocks = [];
 
@@ -321,7 +414,7 @@ export function htmlToDoc(html) {
 
     if (node.nodeType === Node.TEXT_NODE) {
       const raw = node.nodeValue || "";
-      const cleaned = raw.replace(/[\u200B\uFEFF]/g, "");
+      const cleaned = raw.replace(/[\u200B\uFEFF]/g, "").replaceAll("\u00A0", " ");
       out.push({
         text: cleaned,
         marks: activeMarks.length ? activeMarks.map((m) => ({ ...m })) : undefined,
@@ -358,6 +451,9 @@ export function htmlToDoc(html) {
     const tag = node.tagName.toLowerCase();
     let nextMarks = activeMarks;
 
+    const citation = node.getAttribute("data-pdp-citation");
+    if (citation) nextMarks = [...nextMarks, { type: "a", href: citation }];
+
     const styleColor = normalizeHexColor(node.style?.color || "");
     if (styleColor) nextMarks = [...nextMarks, { type: "color", value: styleColor }];
 
@@ -367,10 +463,20 @@ export function htmlToDoc(html) {
     const styleFontSize = normalizeFontSize(node.style?.fontSize || "");
     if (styleFontSize) nextMarks = [...nextMarks, { type: "fontSize", value: styleFontSize }];
 
-    if (tag === "strong" || tag === "b") nextMarks = [...nextMarks, { type: "b" }];
-    if (tag === "em" || tag === "i") nextMarks = [...nextMarks, { type: "i" }];
-    if (tag === "u") nextMarks = [...nextMarks, { type: "u" }];
-    if (tag === "s" || tag === "strike" || tag === "del") nextMarks = [...nextMarks, { type: "s" }];
+    const fontWeight = String(node.style?.fontWeight || "").toLowerCase();
+    const textDecoration = String(node.style?.textDecoration || node.style?.textDecorationLine || "").toLowerCase();
+
+    if (
+      tag === "strong" ||
+      tag === "b" ||
+      fontWeight === "bold" ||
+      parseInt(fontWeight, 10) >= 600
+    ) nextMarks = [...nextMarks, { type: "b" }];
+    if (tag === "em" || tag === "i" || String(node.style?.fontStyle || "").toLowerCase() === "italic") {
+      nextMarks = [...nextMarks, { type: "i" }];
+    }
+    if (tag === "u" || textDecoration.includes("underline")) nextMarks = [...nextMarks, { type: "u" }];
+    if (tag === "s" || tag === "strike" || tag === "del" || textDecoration.includes("line-through")) nextMarks = [...nextMarks, { type: "s" }];
     if (tag === "sup") nextMarks = [...nextMarks, { type: "sup" }];
     if (tag === "sub") nextMarks = [...nextMarks, { type: "sub" }];
 
@@ -468,6 +574,11 @@ export function htmlToDoc(html) {
       : [{ text: "" }];
   };
 
+  const normalizeEmptyBlockRuns = (runs) =>
+    runs.length === 1 && runs[0].text === "\n"
+      ? [{ ...runs[0], text: "" }]
+      : runs;
+
   const pickAlign = (el) => {
     const a = (el.style?.textAlign || "").toLowerCase();
     if (a === "center" || a === "right" || a === "justify") return a;
@@ -480,6 +591,14 @@ export function htmlToDoc(html) {
     if (!Number.isFinite(px) || px <= 0) return 0;
     return Math.round(px / 24);
   };
+  const pickBlockStyle = (el) => normalizeBlockStyle({
+    marginTop: el.style?.marginTop || "",
+    marginRight: el.style?.marginRight || "",
+    marginBottom: el.style?.marginBottom || "",
+    marginLeft: el.style?.marginLeft || "",
+    lineHeight: el.style?.lineHeight || "",
+    fontFamily: el.style?.fontFamily || "",
+  });
 
   const getPxAttr = (el, attr) => {
     const v = el.getAttribute(attr);
@@ -487,6 +606,49 @@ export function htmlToDoc(html) {
     const px = normalizeFontSize(v);
     return px ? parseInt(px, 10) : null;
   };
+  const metadata = (el) => ({
+    ...(el.getAttribute("data-node-id") ? { id: el.getAttribute("data-node-id") } : {}),
+    ...(el.getAttribute("data-semantic-role") ? { semanticRole: el.getAttribute("data-semantic-role") } : {}),
+  });
+  const pickHeadingLevel = (el, tag, runs) => {
+    if (/^h[1-6]$/.test(tag)) {
+      const rawLevel = parseInt(tag.slice(1), 10);
+      return rawLevel <= 1 ? 1 : rawLevel === 2 ? 2 : 3;
+    }
+
+    const pastedLevel = parseInt(el.getAttribute("data-paste-heading") || "", 10);
+    if (Number.isFinite(pastedLevel) && pastedLevel >= 1 && pastedLevel <= 6) {
+      return pastedLevel <= 1 ? 1 : pastedLevel === 2 ? 2 : 3;
+    }
+
+    const fontSize = normalizeFontSize(el.style?.fontSize || "");
+    const px = fontSize ? parseInt(fontSize, 10) : 0;
+    const fontWeight = String(el.style?.fontWeight || "").toLowerCase();
+    const isBold = fontWeight === "bold" || parseInt(fontWeight, 10) >= 600;
+    const text = runs.map((run) => String(run?.text || "")).join("").replace(/\s+/g, " ").trim();
+    const looksLikeSentence = /[.!?]$/.test(text);
+
+    if (!isBold || text.length > 140 || looksLikeSentence) return 0;
+    if (px >= 24) return 1;
+    if (px >= 20) return 2;
+    if (px >= 17) return 3;
+    return 0;
+  };
+  const hasDirectPasteBlocks = (el) =>
+    Array.from(el?.children || []).some((child) => {
+      const tag = child.tagName?.toLowerCase();
+      return (
+        /^h[1-6]$/.test(tag || "") ||
+        tag === "p" ||
+        tag === "div" ||
+        tag === "blockquote" ||
+        tag === "pre" ||
+        tag === "ul" ||
+        tag === "ol" ||
+        tag === "table" ||
+        tag === "figure"
+      );
+    });
 
   const nodes = Array.from(body.childNodes || []);
   let inlineGroup = [];
@@ -503,32 +665,39 @@ export function htmlToDoc(html) {
     inlineGroup = [];
   };
 
-  for (const node of nodes) {
+  const consumeNode = (node) => {
     if (node.nodeType === Node.TEXT_NODE) {
       inlineGroup.push(node);
-      continue;
+      return;
     }
 
     if (node.nodeType === Node.ELEMENT_NODE) {
       const tag = node.tagName.toLowerCase();
+
+      if ((tag === "div" || tag === "blockquote") && hasDirectPasteBlocks(node)) {
+        flushInlineGroup();
+        Array.from(node.childNodes || []).forEach(consumeNode);
+        return;
+      }
 
       if (tag === "figure" && node.getAttribute("data-re-node") === "image") {
         flushInlineGroup();
         const img = node.querySelector("img");
         if (img?.getAttribute("src")) {
           blocks.push({
+            ...metadata(node),
             type: "image",
             id: node.getAttribute("data-id") || (typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `img_${Math.random().toString(36).slice(2, 9)}`),
             src: img.getAttribute("src") || "",
             alt: img.getAttribute("alt") || node.getAttribute("data-alt") || "",
             caption: node.getAttribute("data-caption") || node.querySelector("figcaption")?.textContent || "",
-            width: Number(node.getAttribute("data-width")) || Number(img.getAttribute("width")) || 600,
+            width: Math.max(780, Number(node.getAttribute("data-width")) || Number(img.getAttribute("width")) || 780),
             height: null,
             align: node.getAttribute("data-align") || "center",
             wrap: node.getAttribute("data-wrap") || "break-text",
           });
         }
-        continue;
+        return;
       }
 
       if (tag === "table") {
@@ -537,15 +706,22 @@ export function htmlToDoc(html) {
         const theme = node.getAttribute("data-theme") === "plain" ? "plain" : "blue";
 
         const rows = [];
-        const tableRows = Array.from(node.querySelectorAll(":scope > tbody > tr, :scope > tr"));
-        for (const tr of tableRows) {
+        // Support tables with or without thead, tbody, tfoot, or direct tr children
+        const tableRows = Array.from(node.querySelectorAll("tr")).filter((tr) => tr.closest("table") === node);
+        let headerRowCount = 0;
+
+        for (let rIdx = 0; rIdx < tableRows.length; rIdx++) {
+          const tr = tableRows[rIdx];
           const rowId = tr.getAttribute("data-row-id") || createId("row");
           const cells = [];
-          const tds = Array.from(tr.querySelectorAll(":scope > td, :scope > th"));
+          const tds = Array.from(tr.querySelectorAll("td, th")).filter((cell) => cell.closest("tr") === tr);
+          const isTheadRow = tr.closest("thead") && tr.closest("table") === node;
+          if (isTheadRow) headerRowCount++;
+
           for (const td of tds) {
             const cellId = td.getAttribute("data-cell-id") || createId("cell");
-            const runs = mergeRuns(walkInline(td));
-            const cellType = td.tagName.toLowerCase() === "th" ? "tableHeader" : "tableCell";
+            const runs = normalizeEmptyBlockRuns(mergeRuns(walkInline(td)));
+            const cellType = (td.tagName.toLowerCase() === "th" || isTheadRow) ? "tableHeader" : "tableCell";
             const rowSpan = Math.max(1, parseInt(td.getAttribute("rowspan") || "1", 10));
             const colSpan = Math.max(1, parseInt(td.getAttribute("colspan") || "1", 10));
 
@@ -561,24 +737,37 @@ export function htmlToDoc(html) {
                 verticalAlign: td.style?.verticalAlign || null,
                 backgroundColor: normalizeHexColor(td.style?.backgroundColor) || null,
               },
-              content: runs,
+              content: runs.length > 0 ? runs : [{ text: "" }],
             });
           }
-          rows.push({ id: rowId, type: "tableRow", attrs: { minHeight: null }, cells });
+          if (cells.length > 0) {
+            rows.push({ id: rowId, type: "tableRow", attrs: { minHeight: null }, cells });
+          }
         }
 
         if (rows.length > 0 && rows[0].cells.length > 0) {
+          const rawAlign = node.getAttribute("data-alignment") || (node.style?.marginLeft === "auto" && node.style?.marginRight === "auto" ? "center" : node.style?.marginLeft === "auto" ? "right" : (node.getAttribute("align") || "left"));
+          const tableAlignment = ["left", "center", "right"].includes(rawAlign) ? rawAlign : "left";
           blocks.push({
+            ...metadata(node),
             id: tableId,
             type: "table",
-            attrs: { width: "100%", alignment: "left", layout: "fixed", theme, caption: "", headerRows: 1, headerColumns: 0 },
+            attrs: {
+              width: "100%",
+              alignment: tableAlignment,
+              layout: "fixed",
+              theme,
+              caption: "",
+              headerRows: headerRowCount > 0 ? headerRowCount : (rows[0].cells.some(c => c.type === "tableHeader") ? 1 : 0),
+              headerColumns: 0,
+            },
             rows,
           });
         }
-        continue;
+        return;
       }
 
-      if (tag === "p" || tag === "h1" || tag === "h2" || tag === "h3" || tag === "pre" || tag === "ul" || tag === "ol") {
+      if (/^h[1-6]$/.test(tag) || tag === "p" || tag === "div" || tag === "blockquote" || tag === "pre" || tag === "ul" || tag === "ol") {
         flushInlineGroup();
 
         if (tag === "ul" || tag === "ol") {
@@ -587,28 +776,38 @@ export function htmlToDoc(html) {
           for (const li of lis) {
             const align = pickAlign(li);
             const indent = pickIndent(li);
-            const runs = mergeRuns(walkInline(li));
-            blocks.push({ type: "li", list: listType, align, indent, content: runs });
+            const runs = normalizeEmptyBlockRuns(mergeRuns(walkInline(li)));
+            blocks.push({ ...metadata(li), type: "li", list: listType, align, indent, blockStyle: pickBlockStyle(li), content: runs });
           }
-          continue;
+          return;
         }
 
         const align = pickAlign(node);
         const indent = pickIndent(node);
-        const runs = mergeRuns(walkInline(node));
+        const runs = normalizeEmptyBlockRuns(mergeRuns(walkInline(node)));
 
-        if (tag === "h1") blocks.push({ type: "h", level: 1, align, indent, content: runs });
-        else if (tag === "h2") blocks.push({ type: "h", level: 2, align, indent, content: runs });
-        else if (tag === "h3") blocks.push({ type: "h", level: 3, align, indent, content: runs });
+        const headingLevel = pickHeadingLevel(node, tag, runs);
+
+        if (headingLevel) {
+          const meta = metadata(node);
+          const semanticRole = String(meta.semanticRole || "");
+          if (semanticRole && !headingRoleAllowList.has(semanticRole)) {
+            blocks.push({ ...meta, type: "p", align, indent, blockStyle: pickBlockStyle(node), content: runs });
+          } else {
+            blocks.push({ ...meta, type: "h", level: headingLevel, align, indent, blockStyle: pickBlockStyle(node), content: runs });
+          }
+        }
         else if (tag === "pre") blocks.push({ type: "code", align: "left", indent: 0, content: runs });
-        else blocks.push({ type: "p", align, indent, content: runs });
-        continue;
+        else blocks.push({ ...metadata(node), type: "p", align, indent, blockStyle: pickBlockStyle(node), content: runs });
+        return;
       }
 
       // Inline elements (span, equation spans, a, b, i, etc.) at top-level
       inlineGroup.push(node);
     }
-  }
+  };
+
+  nodes.forEach(consumeNode);
 
   flushInlineGroup();
 

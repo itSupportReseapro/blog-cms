@@ -24,29 +24,6 @@ export default function LoginPage() {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    const rememberMe = localStorage.getItem("rememberMe");
-
-    if (rememberMe === "true") {
-      const savedEmail = localStorage.getItem("savedEmail");
-      const savedPassword = localStorage.getItem("savedPassword");
-
-      if (savedEmail) {
-        setEmail(savedEmail);
-      }
-
-      if (savedPassword) {
-        try {
-          setPassword(atob(savedPassword));
-        } catch {
-          setPassword("");
-        }
-      }
-
-      setRemember(true);
-    }
-  }, []);
-
-  useEffect(() => {
     if (!loading && isAuthenticated) {
       router.replace("/choose-cms");
     }
@@ -80,16 +57,6 @@ export default function LoginPage() {
     try {
       setSubmitting(true);
       await login({ email, password });
-
-      if (remember) {
-        localStorage.setItem("savedEmail", email);
-        localStorage.setItem("savedPassword", btoa(password));
-        localStorage.setItem("rememberMe", "true");
-      } else {
-        localStorage.removeItem("savedEmail");
-        localStorage.removeItem("savedPassword");
-        localStorage.removeItem("rememberMe");
-      }
 
       window.addSnackbar?.("Login successful", "success");
       router.replace("/choose-cms");

@@ -14,7 +14,7 @@ export default function useRichEditorUI() {
     src: "",
     alt: "",
     caption: "",
-    width: 600,
+    width: 780,
     align: "center",
     wrap: "break-text",
     uploading: false,

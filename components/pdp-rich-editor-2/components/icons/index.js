@@ -112,6 +112,30 @@ export function AlignJustifyIcon(props) {
   );
 }
 
+export function TableAlignIcon(props) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" {...props}>
+      <path d="M3 3H21V21H3V3ZM5 5V9H9V5H5ZM11 5V9H15V5H11ZM17 5V9H19V5H17ZM5 11V15H9V11H5ZM11 11V15H15V11H11ZM17 11V15H19V11H17ZM5 17V19H9V17H5ZM11 17V19H15V17H11ZM17 17V19H19V17H17Z" fill="currentColor"/>
+    </svg>
+  );
+}
+
+export function CellAlignGridIcon({ alignH = "left", alignV = "top", ...props }) {
+  // 9-box mini icon representing Word's table cell alignment
+  const dotX = alignH === "left" ? 6 : alignH === "center" ? 12 : 18;
+  const dotY = alignV === "top" ? 6 : alignV === "middle" ? 12 : 18;
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" {...props}>
+      <rect x="2.5" y="2.5" width="19" height="19" rx="2" stroke="currentColor" strokeWidth="1.5" fill="none"/>
+      <line x1="2.5" y1="8.8" x2="21.5" y2="8.8" stroke="currentColor" strokeWidth="0.75" strokeOpacity="0.4"/>
+      <line x1="2.5" y1="15.2" x2="21.5" y2="15.2" stroke="currentColor" strokeWidth="0.75" strokeOpacity="0.4"/>
+      <line x1="8.8" y1="2.5" x2="8.8" y2="21.5" stroke="currentColor" strokeWidth="0.75" strokeOpacity="0.4"/>
+      <line x1="15.2" y1="2.5" x2="15.2" y2="21.5" stroke="currentColor" strokeWidth="0.75" strokeOpacity="0.4"/>
+      <circle cx={dotX} cy={dotY} r="2.2" fill="currentColor"/>
+    </svg>
+  );
+}
+
 export function OutdentIcon(props) {
   return (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" {...props}>

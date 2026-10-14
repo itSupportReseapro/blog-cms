@@ -1,0 +1,8 @@
+<svg width="26" height="26" viewBox="0 0 26 26" fill="none" xmlns="http://www.w3.org/2000/svg">
+<defs><linearGradient id="sidebarToggleGradient" x1="12.75" y1="26" x2="12.75" y2="0" gradientUnits="userSpaceOnUse"><stop stop-color="#000741"/><stop offset="1" stop-color="#062A78"/></linearGradient></defs>
+<circle cx="2.75" cy="2.75" r="2" stroke="url(#sidebarToggleGradient)" stroke-width="1.5"/>
+<circle cx="2.75" cy="22.75" r="2" stroke="url(#sidebarToggleGradient)" stroke-width="1.5"/>
+<circle cx="12.75" cy="12.75" r="2" stroke="url(#sidebarToggleGradient)" stroke-width="1.5"/>
+<circle cx="22.75" cy="2.75" r="2" stroke="url(#sidebarToggleGradient)" stroke-width="1.5"/>
+<circle cx="22.75" cy="22.75" r="2" stroke="url(#sidebarToggleGradient)" stroke-width="1.5"/>
+</svg>

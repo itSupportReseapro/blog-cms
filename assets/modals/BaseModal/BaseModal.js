@@ -1,10 +1,10 @@
 import "./BaseModal.css";
 
-export default function BaseModal({ title, children, onClose }) {
+export default function BaseModal({ title, children, onClose, className = "" }) {
   return (
     <div className="base-modal-overlay" onClick={onClose}>
       <div
-        className="base-modal"
+        className={`base-modal ${className}`.trim()}
         onClick={(event) => event.stopPropagation()}
         role="dialog"
         aria-modal="true"

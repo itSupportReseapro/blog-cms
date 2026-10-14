@@ -1,0 +1,14 @@
+<svg width="14" height="14" viewBox="0 0 14 14" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M4.92188 2.51563V3.60938" stroke="white" stroke-miterlimit="10" stroke-linecap="round" stroke-linejoin="round"/>
+<mask id="mask0_49_2683" style="mask-type:luminance" maskUnits="userSpaceOnUse" x="0" y="0" width="14" height="14">
+<path d="M0 1.90735e-06H14V14H0V1.90735e-06Z" fill="white"/>
+</mask>
+<g mask="url(#mask0_49_2683)">
+<path d="M6.01538 11.2656V12.3594C6.01538 12.9634 5.52571 13.4531 4.92163 13.4531C4.31755 13.4531 3.82788 12.9634 3.82788 12.3594V11.2656" stroke="white" stroke-miterlimit="10" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M10.1716 7.10938C8.36224 7.10938 6.89038 5.63752 6.89038 3.82812C6.89038 2.01873 8.36224 0.546875 10.1716 0.546875C11.981 0.546875 13.4529 2.01873 13.4529 3.82812C13.4529 5.63752 11.981 7.10938 10.1716 7.10938Z" stroke="white" stroke-miterlimit="10" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M10.1716 2.73438V3.82812H11.2654" stroke="white" stroke-miterlimit="10" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M8.20288 8.53125V10.1719C8.20288 10.7759 8.69255 11.2656 9.29663 11.2656" stroke="white" stroke-miterlimit="10" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M0.546631 11.2656C1.15071 11.2656 1.64038 10.7759 1.64038 10.1719V6.89063C1.64038 5.07845 3.10945 3.60938 4.92163 3.60938" stroke="white" stroke-miterlimit="10" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M0.546631 11.2656H9.29663" stroke="white" stroke-miterlimit="10" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+</svg>

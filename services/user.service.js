@@ -7,16 +7,9 @@ const APP_ID = Number(process.env.NEXT_PUBLIC_APP_ID || "2");
 const COMPANY_ID = Number(process.env.NEXT_PUBLIC_COMPANY_ID || "2");
 
 function getRuntimeAppContext() {
-  if (typeof window === "undefined") {
-    return { appKey: APP_KEY, appId: APP_ID };
-  }
-
-  const storedAppKey = sessionStorage.getItem("authAppKey");
-  const storedAppId = sessionStorage.getItem("authAppId");
-
   return {
-    appKey: storedAppKey || APP_KEY,
-    appId: Number(storedAppId || APP_ID),
+    appKey: APP_KEY,
+    appId: APP_ID,
   };
 }
 

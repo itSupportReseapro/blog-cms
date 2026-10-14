@@ -5,6 +5,7 @@
   padding-top: var(--navbar-height);
   background: var(--Background);
   overflow: hidden;
+  box-sizing: border-box;
 }
 
 .dashboard-main {
@@ -12,13 +13,19 @@
   flex-direction: column;
   overflow: hidden;
   min-width: 0;
+  height: calc(var(--cms-shell-height) - var(--navbar-height));
+  box-sizing: border-box;
 }
 
 .dashboard-content {
   flex: 1;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
-  padding: var(--spacing-lg);
-  background: var(--gradient-primary-soft);
+  padding: 0;
+  background: var(--Background);
 }
 
 /* Responsive Design */
@@ -28,6 +35,6 @@
   }
 
   .dashboard-content {
-    padding: var(--spacing-md);
+    padding: 0;
   }
 }

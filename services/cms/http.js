@@ -29,7 +29,13 @@ export function getCmsErrorMessage(error, fallbackMessage = "Something went wron
 
 export async function getSingle(path, fallbackMessage) {
   try {
-    const response = await apiClient.get(buildUrl(path));
+    const response = await apiClient.get(buildUrl(path), {
+      headers: {
+        "Cache-Control": "no-cache",
+        Pragma: "no-cache",
+      },
+      params: { _ts: Date.now() },
+    });
     return unwrapSingle(response.data);
   } catch (error) {
     if (isNotFound(error)) {

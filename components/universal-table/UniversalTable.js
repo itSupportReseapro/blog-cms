@@ -1,12 +1,12 @@
 "use client";
 
 import { useMemo } from "react";
-import { PdpTable } from "@/components/pdp-table";
+import JmsTable from "@/components/jms-table/JmsTable";
 import "./universal-table.css";
 
 function normalizeColumn(column, index) {
   const field = column.field || column.key || column.id || `column_${index}`;
-  const label = column.headerName || column.label || field;
+  const label = column.headerName !== undefined ? column.headerName : column.label !== undefined ? column.label : field;
 
   const render = column.render
     ? column.render
@@ -16,8 +16,10 @@ function normalizeColumn(column, index) {
 
   return {
     ...column,
+    key: field,
     field,
     label,
+    accessor: column.accessor || field,
     render,
   };
 }
@@ -56,9 +58,9 @@ export default function UniversalTable({
   );
 
   return (
-    <PdpTable
+    <JmsTable
       columns={normalizedColumns}
-      data={normalizedRows}
+      rows={normalizedRows}
       selectable={Boolean(selectable ?? checkboxSelection ?? variant === "sortable")}
       {...rest}
     />

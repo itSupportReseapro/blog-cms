@@ -196,6 +196,23 @@ export default function Toolbar({
             { value: "h2", label: "Heading 2" },
             { value: "h3", label: "Heading 3" },
             { value: "code", label: "Code block" },
+            { value: "role:article-type", label: "Article type" },
+            { value: "role:article-title", label: "Article title" },
+            { value: "role:article-subtitle", label: "Article subtitle" },
+            { value: "role:authors", label: "Authors" },
+            { value: "role:affiliations", label: "Affiliations" },
+            { value: "role:correspondence", label: "Correspondence" },
+            { value: "role:abstract-label", label: "Abstract label" },
+            { value: "role:abstract", label: "Abstract" },
+            { value: "role:keywords-label", label: "Keywords label" },
+            { value: "role:keywords", label: "Keywords" },
+            { value: "role:doi", label: "DOI" },
+            { value: "role:article-history-label", label: "Article history label" },
+            { value: "role:article-history", label: "Article history" },
+            { value: "role:jel-classification-label", label: "JEL classification label" },
+            { value: "role:jel-classification", label: "JEL classification" },
+            { value: "role:references-label", label: "References label" },
+            { value: "role:references", label: "References" },
           ]}
         />
 
@@ -330,7 +347,7 @@ export default function Toolbar({
                   onColorChange(newCol);
                 }}
                 onClose={() => setColorPickerOpen(false)}
-                position={{ top: "calc(100% + 6px)", left: 0 }}
+                position={{ top: "calc(100% + 6px)", right: 0 }}
               />
             )}
           </div>
@@ -353,10 +370,15 @@ export default function Toolbar({
                 allowNone={true}
                 title="Highlight Color (256 / RGB)"
                 onChange={(newCol) => {
-                  onHighlightChange(newCol);
+                  console.log("[TOOLBAR-HIGHLIGHT] onChange fired with:", newCol, "onHighlightChange is:", typeof onHighlightChange);
+                  if (typeof onHighlightChange === "function") {
+                    onHighlightChange(newCol);
+                  } else {
+                    console.log("[TOOLBAR-HIGHLIGHT] ERROR: onHighlightChange is not a function!");
+                  }
                 }}
                 onClose={() => setHighlightPickerOpen(false)}
-                position={{ top: "calc(100% + 6px)", left: 0 }}
+                position={{ top: "calc(100% + 6px)", right: 0 }}
               />
             )}
           </div>

@@ -162,3 +162,64 @@ export function setTableHeaderColor(doc, { tableId, color }) {
   }
   return doc;
 }
+
+export function setTableCellAlignment(doc, { tableId, rowIndex, colIndex, textAlign, verticalAlign }) {
+  const { table } = findTableById(doc, tableId);
+  if (!table) return doc;
+
+  const targetRow = table.rows[rowIndex];
+  const targetCell = targetRow?.cells[colIndex];
+  if (targetCell) {
+    if (textAlign !== undefined) targetCell.attrs.textAlign = textAlign;
+    if (verticalAlign !== undefined) targetCell.attrs.verticalAlign = verticalAlign;
+  }
+  return doc;
+}
+
+export function setTableColumnAlignment(doc, { tableId, colIndex, textAlign, verticalAlign }) {
+  const { table } = findTableById(doc, tableId);
+  if (!table) return doc;
+
+  table.rows.forEach((row) => {
+    const targetCell = row.cells[colIndex];
+    if (targetCell) {
+      if (textAlign !== undefined) targetCell.attrs.textAlign = textAlign;
+      if (verticalAlign !== undefined) targetCell.attrs.verticalAlign = verticalAlign;
+    }
+  });
+  return doc;
+}
+
+export function setTableRowAlignment(doc, { tableId, rowIndex, textAlign, verticalAlign }) {
+  const { table } = findTableById(doc, tableId);
+  if (!table) return doc;
+
+  const targetRow = table.rows[rowIndex];
+  if (targetRow) {
+    targetRow.cells.forEach((cell) => {
+      if (textAlign !== undefined) cell.attrs.textAlign = textAlign;
+      if (verticalAlign !== undefined) cell.attrs.verticalAlign = verticalAlign;
+    });
+  }
+  return doc;
+}
+
+export function setEntireTableAlignment(doc, { tableId, textAlign, verticalAlign, tableAlign }) {
+  const { table } = findTableById(doc, tableId);
+  if (!table) return doc;
+
+  if (tableAlign !== undefined) {
+    table.attrs.alignment = tableAlign;
+  }
+
+  if (textAlign !== undefined || verticalAlign !== undefined) {
+    table.rows.forEach((row) => {
+      row.cells.forEach((cell) => {
+        if (textAlign !== undefined) cell.attrs.textAlign = textAlign;
+        if (verticalAlign !== undefined) cell.attrs.verticalAlign = verticalAlign;
+      });
+    });
+  }
+  return doc;
+}
+

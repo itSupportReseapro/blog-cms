@@ -35,18 +35,41 @@ export function createTableCell({ header = false, content = "", colSpan = 1, row
   };
 }
 
-export function createTableRow(columnCount, header = false) {
+export function createTableRow(columnCount, header = false, headerTitles = [], cellAttrs = {}) {
   return {
     id: createId("row"),
     type: "tableRow",
     attrs: {
       minHeight: null,
     },
-    cells: Array.from({ length: columnCount }, () => createTableCell({ header })),
+    cells: Array.from({ length: columnCount }, (_, cIdx) => {
+      const text = header && Array.isArray(headerTitles) && headerTitles[cIdx] !== undefined
+        ? headerTitles[cIdx]
+        : "";
+      return createTableCell({
+        header,
+        content: text ? [{ text }] : [],
+        attrs: {
+          textAlign: cellAttrs.textAlign || "left",
+          verticalAlign: cellAttrs.verticalAlign || "top",
+          ...cellAttrs,
+        },
+      });
+    }),
   };
 }
 
-export function createTable({ rows = 2, columns = 2, headerRow = false } = {}) {
+export function createTable({
+  rows = 2,
+  columns = 2,
+  headerRow = false,
+  headerTitles = [],
+  theme = "plain",
+  headerColor = null,
+  alignment = "left",
+  textAlign = "left",
+  verticalAlign = "top",
+} = {}) {
   const numRows = typeof rows === "number" && Number.isFinite(rows) ? Math.max(1, rows) : 2;
   const numCols = typeof columns === "number" && Number.isFinite(columns) ? Math.max(1, columns) : 2;
   return {
@@ -54,16 +77,23 @@ export function createTable({ rows = 2, columns = 2, headerRow = false } = {}) {
     type: "table",
     attrs: {
       width: "100%",
-      alignment: "left",
+      alignment: alignment || "left",
       layout: "fixed",
-      theme: "plain",
+      theme: theme || "plain",
+      headerColor: headerColor || null,
       caption: "",
       headerRows: headerRow ? 1 : 0,
       headerColumns: 0,
       borderCollapse: true,
     },
     rows: Array.from({ length: numRows }, (_, rowIndex) =>
-      createTableRow(numCols, headerRow && rowIndex === 0)
+      createTableRow(
+        numCols,
+        headerRow && rowIndex === 0,
+        rowIndex === 0 ? headerTitles : [],
+        { textAlign, verticalAlign }
+      )
     ),
   };
 }
+

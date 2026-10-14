@@ -1,3 +1,10 @@
+import {
+  decodeJwtPayload,
+  getAccessTokenFromCookies,
+  getStoredAuthUser,
+  resolveUserDisplayName,
+} from "@/lib/authTokens";
+
 export const getSelectedLabel = (dropdownState, field, value) => {
   if (!value) {
     return "";
@@ -12,24 +19,40 @@ export const getSelectedLabel = (dropdownState, field, value) => {
 
 export const resolveAuthorName = () => {
   if (typeof window === "undefined") {
-    return "Unknown user";
+    return "Unknown author";
   }
 
   try {
-    const user = JSON.parse(window.sessionStorage.getItem("authUser") || "{}");
-    const fullName = [user?.first_name, user?.last_name, user?.firstName, user?.lastName]
-      .filter((value) => typeof value === "string" && value.trim())
-      .filter((value, index, values) => index < 2 || !values.slice(0, 2).some(Boolean))
-      .join(" ")
-      .trim();
-    const fallbackName = [user?.name, user?.full_name, user?.fullName, user?.username, user?.user_name]
-      .find((value) => typeof value === "string" && value.trim())
-      ?.replace(/\s+/g, " ")
-      .trim();
+    // 1. Try normalized auth user from auth cookies/token
+    const storedUser = getStoredAuthUser();
+    if (storedUser) {
+      const name = resolveUserDisplayName(storedUser, storedUser.email);
+      if (name && name.trim() && !name.toLowerCase().includes("unknown")) {
+        return name.trim();
+      }
+    }
 
-    return fullName || fallbackName || "Unknown user";
+    // 2. Try token decoding & email username fallback
+    const token = getAccessTokenFromCookies();
+    if (token) {
+      const decoded = decodeJwtPayload(token);
+      if (decoded) {
+        const name = resolveUserDisplayName(decoded, decoded.email);
+        if (name && name.trim() && !name.toLowerCase().includes("unknown")) {
+          return name.trim();
+        }
+        if (decoded.email && decoded.email.includes("@")) {
+          return decoded.email.split("@")[0].trim();
+        }
+        if (decoded.username || decoded.user_name || decoded.sub) {
+          return String(decoded.username || decoded.user_name || decoded.sub).trim();
+        }
+      }
+    }
+
+    return "Unknown author";
   } catch {
-    return "Unknown user";
+    return "Unknown author";
   }
 };
 
@@ -56,4 +79,85 @@ export const extractFileName = (path) => {
   const normalized = String(path).split("?")[0];
   const parts = normalized.split("/");
   return parts[parts.length - 1] || normalized;
+};
+
+/**
+ * Converts a Date or date string to ISO 8601 with timezone offset (e.g., 2026-09-15T18:30:00+05:30)
+ */
+export const toIsoWithTimezone = (dateOrString, forcedOffset = "+05:30") => {
+  if (!dateOrString) return null;
+
+  if (typeof dateOrString === "string") {
+    const trimmed = dateOrString.trim();
+
+    // Already an ISO string with offset (e.g. 2026-09-15T18:30:00+05:30 or 2026-09-15T18:30:00Z)
+    const isoMatch = trimmed.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?)(?:([+-]\d{2}:?\d{2})|Z)$/);
+    if (isoMatch) {
+      const timePart = isoMatch[1].length === 16 ? `${isoMatch[1]}:00` : isoMatch[1];
+      const offset = isoMatch[2] ? (isoMatch[2].includes(":") ? isoMatch[2] : `${isoMatch[2].slice(0, 3)}:${isoMatch[2].slice(3)}`) : forcedOffset;
+      return `${timePart}${offset}`;
+    }
+
+    // datetime-local format (e.g. 2026-09-15T18:30 or 2026-09-15T18:30:00)
+    const localMatch = trimmed.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(?::(\d{2}))?$/);
+    if (localMatch) {
+      const sec = localMatch[2] || "00";
+      return `${localMatch[1]}:${sec}${forcedOffset}`;
+    }
+  }
+
+  const date = new Date(dateOrString);
+  if (Number.isNaN(date.getTime())) return null;
+
+  const pad = (num) => String(num).padStart(2, "0");
+  const year = date.getFullYear();
+  const month = pad(date.getMonth() + 1);
+  const day = pad(date.getDate());
+  const hours = pad(date.getHours());
+  const minutes = pad(date.getMinutes());
+  const seconds = pad(date.getSeconds());
+
+  return `${year}-${month}-${day}T${hours}:${minutes}:${seconds}${forcedOffset}`;
+};
+
+/**
+ * Formats an ISO string or Date for HTML datetime-local input (YYYY-MM-DDTHH:mm)
+ */
+export const toDateTimeLocalValue = (dateOrString) => {
+  if (!dateOrString) return "";
+
+  if (typeof dateOrString === "string") {
+    const match = dateOrString.trim().match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})/);
+    if (match) {
+      return match[1];
+    }
+  }
+
+  const date = new Date(dateOrString);
+  if (Number.isNaN(date.getTime())) return "";
+
+  const pad = (num) => String(num).padStart(2, "0");
+  const year = date.getFullYear();
+  const month = pad(date.getMonth() + 1);
+  const day = pad(date.getDate());
+  const hours = pad(date.getHours());
+  const minutes = pad(date.getMinutes());
+
+  return `${year}-${month}-${day}T${hours}:${minutes}`;
+};
+
+/**
+ * Formats an ISO string for human display in Indian Standard Time (Asia/Kolkata)
+ */
+export const formatDisplayDateTime = (dateOrString) => {
+  if (!dateOrString) return "-";
+  const date = new Date(dateOrString);
+  if (Number.isNaN(date.getTime())) return String(dateOrString);
+
+  return date.toLocaleString("en-IN", {
+    timeZone: "Asia/Kolkata",
+    dateStyle: "medium",
+    timeStyle: "short",
+    hour12: true,
+  });
 };

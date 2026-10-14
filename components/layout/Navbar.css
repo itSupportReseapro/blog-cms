@@ -6,17 +6,18 @@
   left: 0;
   right: 0;
 
-  height: var(--navbar-height);
+  height: var(--navbar-height, 56px);
   background: var(--surface-base);
   border-bottom: 1px solid var(--border-strong);
-  box-shadow: var(--shadow-sm);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
 
   display: flex;
   align-items: center;
   justify-content: space-between;
 
-  padding: 0 24px;
+  padding: 0 20px;
   z-index: 1000;
+  box-sizing: border-box;
 }
 
 .navbar-left {
@@ -26,26 +27,27 @@
 
 .navbar-title {
   font-family: var(--font-family);
-  font-weight: var(--font-weight-semibold);
-  font-size: var(--font-size-xl);
-  line-height: 1.15;
-  color: var(--Primary);
+  font-weight: var(--font-weight-bold, 700);
+  font-size: 16px;
+  line-height: 1.2;
+  color: var(--Primary, #0466c8);
   margin: 0;
+  white-space: nowrap;
 }
 
 .navbar-right {
   display: flex;
   align-items: center;
-  gap: 24px;
+  gap: 16px;
 }
 
 .navbar-bell {
-  width: 40px;
-  height: 40px;
+  width: 34px;
+  height: 34px;
   background: var(--surface-base);
   border: 1px solid var(--border-soft);
-  border-radius: 12px;
-  padding: 6px;
+  border-radius: 8px;
+  padding: 4px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -66,26 +68,31 @@
 }
 
 .navbar-switchCms {
-  min-height: 36px;
-  padding: 0 14px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 12px;
   border: 1px solid var(--border-soft);
-  border-radius: var(--radius-sm);
+  border-radius: 6px;
   background: var(--surface-base);
   color: var(--Text1);
-  font-size: var(--font-size-sm);
-  font-weight: var(--font-weight-medium);
+  font-size: 13px;
+  font-weight: 500;
   cursor: pointer;
-  transition: border-color 0.2s ease, background 0.2s ease;
+  transition: border-color 0.15s ease, background 0.15s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .navbar-switchCms:hover {
   border-color: var(--Primary);
   background: var(--PrimaryPastel);
+  color: var(--Primary);
 }
 
 .navbar-avatar {
-  width: 40px;
-  height: 40px;
+  width: 34px;
+  height: 34px;
   border-radius: var(--radius-full);
   border: 1.5px solid var(--Primary);
   background: var(--PrimaryPastel);
@@ -94,7 +101,7 @@
   justify-content: center;
   cursor: pointer;
   padding: 0;
-  transition: transform 0.2s ease, box-shadow 0.2s ease;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
 }
 
 .navbar-avatar:hover {
@@ -111,16 +118,16 @@
 
 @media (max-width: 768px) {
   .navbar {
-    height: 84px;
-    padding: 0 16px;
+    height: var(--navbar-height, 56px);
+    padding: 0 12px;
   }
 
   .navbar-title {
-    font-size: 20px;
+    font-size: 15px;
   }
 
   .navbar-right {
-    gap: 12px;
+    gap: 10px;
   }
 
   .navbar-switchCms {
@@ -128,7 +135,7 @@
   }
 
   .navbar-avatar {
-    width: 48px;
-    height: 48px;
+    width: 32px;
+    height: 32px;
   }
 }

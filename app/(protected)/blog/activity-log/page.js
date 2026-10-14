@@ -1,69 +1,15 @@
 'use client';
 
-import { useMemo } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import PdpButton from '@/assets/buttons/button';
 import { UniversalTable } from '@/components/universal-table';
+import { getActivityLogs } from '@/services/user.service';
+import { formatDisplayDateTime } from '@/components/create-blog/createBlog.utils';
 
 import PlusIcon from '@/assets/Images/icon/plus-icon.svg';
 
 import './page.css';
-
-const users = [
-  { name: 'Eleanor Whitmore', email: 'sarah@example.com' },
-  { name: 'Jonas K. Marlowe', email: 'mike@example.com' },
-  { name: 'Priya Deshmukh', email: 'priya@example.com' },
-  { name: 'Leonard Graystone', email: 'leonard@example.com' },
-  { name: 'Marina Solberg', email: 'marina@example.com' },
-  { name: 'Haruto Takeda', email: 'haruto@example.com' },
-  { name: 'Selena Armitage', email: 'selena@example.com' },
-  { name: 'Alex Roberts', email: 'alex.roberts@example.com' },
-];
-
-const actionPool = [
-  'Created',
-  'Updated',
-  'Published',
-  'Deleted',
-  'Rollbacked',
-  'Unpublished',
-  'Changed',
-];
-
-const sectionPool = [
-  'Blog Post : React Tips',
-  'Privacy Policy',
-  'New Blog : Web Design',
-  'Draft : Old Post',
-  'Rollback to Role',
-  'New User : Alex Roberts',
-  'User Role : Editor - Admin',
-  'Term & Condition',
-  'Contact Us',
-];
-
-const activityLogData = Array.from({ length: 600 }, (_, index) => {
-  const id = index + 1;
-  const user = users[index % users.length];
-  const action = actionPool[index % actionPool.length];
-  const section = sectionPool[index % sectionPool.length];
-
-  const day = String(((index * 3) % 28) + 1).padStart(2, '0');
-  const month = String(((index * 5) % 12) + 1).padStart(2, '0');
-  const year = 2025;
-  const hour = String(8 + (index % 11)).padStart(2, '0');
-  const minute = String((index * 7) % 60).padStart(2, '0');
-
-  return {
-    id,
-    serial: String(id).padStart(2, '0'),
-    dateTime: `${day}/${month}/${year} ${hour}:${minute} ${Number(hour) >= 12 ? 'PM' : 'AM'}`,
-    user: user.name,
-    email: user.email,
-    action,
-    section,
-  };
-});
 
 const activityLogColumns = [
   { field: 'serial', label: 'Sl.No.', sortable: false },
@@ -75,7 +21,63 @@ const activityLogColumns = [
 ];
 
 export default function ActivityLogPage() {
-  const filteredData = useMemo(() => activityLogData, []);
+  const [logs, setLogs] = useState([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let isMounted = true;
+
+    async function loadActivityLogs() {
+      setLoading(true);
+      try {
+        const result = await getActivityLogs();
+        if (isMounted) {
+          if (Array.isArray(result?.data)) {
+            setLogs(result.data);
+          } else {
+            setLogs([]);
+          }
+        }
+      } catch {
+        if (isMounted) {
+          setLogs([]);
+        }
+      } finally {
+        if (isMounted) {
+          setLoading(false);
+        }
+      }
+    }
+
+    loadActivityLogs();
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  const formattedRows = useMemo(() => {
+    return (logs || []).map((item, index) => {
+      const id = item.id || item._id || index + 1;
+      const rawDate = item.created_at || item.createdAt || item.date_time || item.dateTime || item.timestamp;
+      const formattedDate = rawDate ? formatDisplayDateTime(rawDate) : "-";
+
+      const userName = item.user?.name || item.user_name || item.userName || item.name || item.actor?.name || "-";
+      const userEmail = item.user?.email || item.user_email || item.userEmail || item.email || item.actor?.email || "-";
+      const action = item.action || item.activity || item.event || "-";
+      const section = item.section || item.target || item.resource || item.module || "-";
+
+      return {
+        id,
+        serial: String(index + 1).padStart(2, '0'),
+        dateTime: formattedDate,
+        user: userName,
+        email: userEmail,
+        action,
+        section,
+      };
+    });
+  }, [logs]);
 
   const toolbarLeft = (
     <Link href="/blog/blogs/create" className="activity-createLink">
@@ -94,12 +96,11 @@ export default function ActivityLogPage() {
 
   return (
     <section className="activity-log-wrapper">
-
       <div className="activity-main-card">
         <div className="activity-table-wrapper">
           <UniversalTable
             variant="data"
-            rows={filteredData}
+            rows={formattedRows}
             columns={activityLogColumns}
             toolbarLeft={toolbarLeft}
             searchPlaceholder="Search activity logs"
@@ -112,6 +113,7 @@ export default function ActivityLogPage() {
             showFooter={true}
             exportFileBaseName="activity-log"
             bodyHeight={520}
+            loading={loading}
           />
         </div>
       </div>

@@ -1,4 +1,5 @@
 import { ENV_KEY, UPLOAD_BASE_MAP, UPLOAD_DOMAIN_MAP, getCurrentCmsAppId } from "./config";
+import { getStoredAuthUser } from "@/lib/authTokens";
 
 export function getCurrentUploadBase() {
   return UPLOAD_BASE_MAP[ENV_KEY] || UPLOAD_BASE_MAP.development;
@@ -44,7 +45,7 @@ function resolveUploadUserId() {
   }
 
   try {
-    const storedUser = JSON.parse(window.localStorage.getItem("user") || "{}");
+    const storedUser = getStoredAuthUser() || {};
     return storedUser?.user_id || "UnknownUser";
   } catch {
     return "UnknownUser";

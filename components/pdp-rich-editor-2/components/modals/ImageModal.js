@@ -1,5 +1,5 @@
-// ImageModal.js
 import React, { useState } from "react";
+import { uploadCmsAsset } from "@/services/cms.service";
 
 const ALLOWED_IMAGE_TYPES = [
   "image/jpeg",
@@ -18,13 +18,26 @@ export function validateImage(file) {
   }
 }
 
+async function defaultUploadImage(file) {
+  const result = await uploadCmsAsset(file);
+  const resolvedUrl = result?.url || result?.rawUrl;
+  if (!resolvedUrl) {
+    throw new Error("Upload succeeded but no image URL was returned.");
+  }
+  return {
+    src: resolvedUrl,
+    url: resolvedUrl,
+    width: 780,
+  };
+}
+
 export default function ImageModal({ open, onClose, onSubmit, onUploadImage }) {
   const [tab, setTab] = useState("file"); // "file" | "url"
   const [file, setFile] = useState(null);
   const [url, setUrl] = useState("");
   const [alt, setAlt] = useState("");
   const [caption, setCaption] = useState("");
-  const [width, setWidth] = useState(600);
+  const [width, setWidth] = useState(780);
   const [align, setAlign] = useState("center");
   const [wrap, setWrap] = useState("break-text");
 
@@ -47,21 +60,20 @@ export default function ImageModal({ open, onClose, onSubmit, onUploadImage }) {
         validateImage(file);
         setUploading(true);
 
-        let result = null;
-        if (typeof onUploadImage === "function") {
-          result = await onUploadImage(file);
-        } else {
-          // Fallback: create object URL if no custom upload handler provided
-          const objectUrl = URL.createObjectURL(file);
-          result = { src: objectUrl, width: 600 };
+        const uploader = typeof onUploadImage === "function" ? onUploadImage : defaultUploadImage;
+        const result = await uploader(file);
+        const resolvedSrc = typeof result === "string" ? result : (result?.src || result?.url || result?.rawUrl || "");
+
+        if (!resolvedSrc) {
+          throw new Error("Failed to get image URL after upload.");
         }
 
         onSubmit({
-          src: result.src,
-          id: result.id,
+          src: resolvedSrc,
+          id: result?.id,
           alt,
           caption,
-          width: Number(width) || result.width || 600,
+          width: Math.max(780, Number(width) || result?.width || 780),
           align,
           wrap,
         });
@@ -83,7 +95,7 @@ export default function ImageModal({ open, onClose, onSubmit, onUploadImage }) {
         src: url.trim(),
         alt,
         caption,
-        width: Number(width) || 600,
+        width: Math.max(780, Number(width) || 780),
         align,
         wrap,
       });
@@ -98,7 +110,7 @@ export default function ImageModal({ open, onClose, onSubmit, onUploadImage }) {
     setUrl("");
     setAlt("");
     setCaption("");
-    setWidth(600);
+    setWidth(780);
     setAlign("center");
     setWrap("break-text");
     setError("");

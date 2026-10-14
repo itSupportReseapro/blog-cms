@@ -93,10 +93,7 @@ export default function Navbar() {
     <>
       <nav className="navbar">
         <div className="navbar-left">
-          <h2 className="navbar-title">
-            Content <br />
-            Management System
-          </h2>
+          <h2 className="navbar-title">Content Management System</h2>
         </div>
 
         <div className="navbar-right">

@@ -12,6 +12,7 @@ export default function useRichEditorState(value) {
   
   const selectionRef = useRef({ from: 0, to: 0 });
   const selectionSnapshotRef = useRef({ from: 0, to: 0, rect: null });
+  const lastNonEmptySelectionRef = useRef({ from: 0, to: 0 });
   const lastEmittedRef = useRef("");
   const debounceTimerRef = useRef(null);
 
@@ -20,18 +21,50 @@ export default function useRichEditorState(value) {
     docRef.current = doc;
   }, [doc]);
 
+  // Auto-capture non-empty selections
+  useEffect(() => {
+    const handleSelectionChange = () => {
+      const root = rootRef.current;
+      if (!root) return;
+
+      try {
+        const sel = getSelectionOffsets(root);
+        // Store any non-empty selection immediately
+        if (sel && sel.from < sel.to) {
+          lastNonEmptySelectionRef.current = { ...sel };
+        }
+      } catch {}
+    };
+
+    document.addEventListener("selectionchange", handleSelectionChange);
+    return () => document.removeEventListener("selectionchange", handleSelectionChange);
+  }, []);
+
   // Sync with external value prop
   useEffect(() => {
     const next = normalizeDoc(value || defaultDoc());
     const json = JSON.stringify(next);
-    if (json === lastEmittedRef.current) return;
+
+    if (json === lastEmittedRef.current) {
+      return;
+    }
 
     docRef.current = next;
     setDoc(next);
 
     const el = rootRef.current;
     if (el) {
+      const selection = isSelectionInside()
+        ? getSelectionOffsets(el)
+        : selectionRef.current;
+      const maxOffset = docToIndexedText(next).length;
+      const from = Math.min(selection?.from ?? 0, maxOffset);
+      const to = Math.min(selection?.to ?? from, maxOffset);
       el.innerHTML = docToEditableHTML(next);
+      
+      setSelectionOffsets(el, from, to);
+      selectionRef.current = { from, to };
+      selectionSnapshotRef.current = { from, to, rect: getRangeRectSafe(el) };
     }
   }, [value]);
 
@@ -52,15 +85,24 @@ export default function useRichEditorState(value) {
 
   const getBestSelection = () => {
     const root = rootRef.current;
-    if (!root) return { from: 0, to: 0 };
+    if (!root) return lastNonEmptySelectionRef.current || { from: 0, to: 0 };
+
+    const snap = selectionSnapshotRef.current;
+    if (snap && typeof snap.from === "number" && typeof snap.to === "number" && snap.from !== snap.to) {
+      return { from: snap.from, to: snap.to };
+    }
 
     if (isSelectionInside()) {
       return getSelectionOffsets(root);
     }
 
-    const snap = selectionSnapshotRef.current;
     if (snap && typeof snap.from === "number" && typeof snap.to === "number") {
       return { from: snap.from, to: snap.to };
+    }
+
+    // Fall back to last known non-empty selection
+    if (lastNonEmptySelectionRef.current && lastNonEmptySelectionRef.current.from < lastNonEmptySelectionRef.current.to) {
+      return lastNonEmptySelectionRef.current;
     }
 
     return selectionRef.current || { from: 0, to: 0 };
@@ -69,11 +111,27 @@ export default function useRichEditorState(value) {
   const captureSelectionSnapshot = () => {
     const el = rootRef.current;
     if (!el) return;
-    if (!isSelectionInside()) return;
 
-    let selOff = getSelectionOffsets(el);
+    // Try to get live selection first (even if focus moved)
+    let selOff = null;
+    try {
+      selOff = getSelectionOffsets(el);
+    } catch (e) {
+      // Fall back to last known selection
+      selOff = selectionRef.current;
+    }
+
+    if (!selOff || selOff.from >= selOff.to) {
+      // If no live selection, use last known selection from ref
+      if (selectionRef.current && selectionRef.current.from < selectionRef.current.to) {
+        selOff = selectionRef.current;
+      }
+    }
+
+    if (!selOff || selOff.from >= selOff.to) return;
+
     const text = docToIndexedText(docRef.current);
-    if (selOff.from < selOff.to && selOff.to <= text.length) {
+    if (selOff.to <= text.length) {
       const selectedStr = text.slice(selOff.from, selOff.to);
       if (selectedStr.length > 1 && selectedStr.endsWith(" ") && !selectedStr.trim().includes(" ")) {
         selOff = { from: selOff.from, to: selOff.to - 1 };
@@ -114,6 +172,7 @@ export default function useRichEditorState(value) {
   const emitDoc = (nextDoc, onChange, onHTMLChange) => {
     const normalized = normalizeDoc(nextDoc);
     const json = JSON.stringify(normalized);
+
     lastEmittedRef.current = json;
 
     docRef.current = normalized;
@@ -132,7 +191,9 @@ export default function useRichEditorState(value) {
     const el = rootRef.current;
     if (!el) return null;
 
-    selectionRef.current = getSelectionOffsets(el);
+    const selection = getSelectionOffsets(el);
+    selectionRef.current = selection;
+    selectionSnapshotRef.current = { ...selection, rect: getRangeRectSafe(el) };
     const next = htmlToDoc(el.innerHTML);
     emitDoc(next, onChange, onHTMLChange);
     return next;
@@ -162,6 +223,7 @@ export default function useRichEditorState(value) {
     docRef,
     selectionRef,
     selectionSnapshotRef,
+    lastNonEmptySelectionRef,
     debounceTimerRef,
     lastEmittedRef,
 
