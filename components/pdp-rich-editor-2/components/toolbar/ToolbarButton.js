@@ -6,21 +6,23 @@ export default function ToolbarButton({
   onBefore,
   active = false,
 }) {
-  const handleTrigger = (e) => {
-    e.preventDefault();
-    if (disabled) return;
-    if (typeof onBefore === "function") onBefore();
-    if (typeof onClick === "function") onClick();
-  };
-
   return (
     <button
       type="button"
       title={title}
       aria-label={title}
       disabled={disabled}
-      onMouseDown={handleTrigger}
-      onClick={(e) => e.preventDefault()}
+      aria-pressed={active}
+      onMouseDown={(e) => {
+        e.preventDefault();
+        if (typeof onBefore === "function") onBefore();
+        onClick();
+      }}
+      onClick={(event) => {
+        if (event.detail !== 0) return;
+        if (typeof onBefore === "function") onBefore();
+        onClick();
+      }}
       className={["re-btn", active ? "re-btn--active" : ""].filter(Boolean).join(" ")}
     >
       {children}

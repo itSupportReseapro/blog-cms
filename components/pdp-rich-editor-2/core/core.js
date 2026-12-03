@@ -1,6 +1,6 @@
 // components/pdp-rich-editor/core.js
 import { normalizeTable } from "../table/normalizeTable";
-import { astToMathMLHTML } from "../math/renderMathML";
+import { astToMathMLHTML, equationAstForDisplay } from "../math/renderMathML";
 
 export function defaultDoc() {
   return {
@@ -73,53 +73,10 @@ function normalizeFontSize(size) {
   return "";
 }
 
-function normalizeCssLength(value) {
-  const s = String(value || "").trim().toLowerCase();
-  if (!s || s === "auto") return "";
-  if (s === "0") return "0px";
-  if (/^-?\d+(?:\.\d+)?px$/.test(s)) return `${Math.round(parseFloat(s))}px`;
-  if (/^-?\d+(?:\.\d+)?pt$/.test(s)) return `${Math.round(parseFloat(s) * 96 / 72)}px`;
-  if (/^-?\d+(?:\.\d+)?in$/.test(s)) return `${Math.round(parseFloat(s) * 96)}px`;
-  if (/^-?\d+(?:\.\d+)?cm$/.test(s)) return `${Math.round(parseFloat(s) * 96 / 2.54)}px`;
-  if (/^-?\d+(?:\.\d+)?mm$/.test(s)) return `${Math.round(parseFloat(s) * 96 / 25.4)}px`;
-  if (/^-?\d+(?:\.\d+)?em$/.test(s)) return s;
-  return "";
-}
-
-function normalizeLineHeight(value) {
-  const s = String(value || "").trim().toLowerCase();
-  if (!s) return "";
-  if (/^\d+(?:\.\d+)?$/.test(s)) return s;
-  return normalizeCssLength(s);
-}
-
-function normalizeFontFamily(value) {
-  return String(value || "")
-    .split(",")
-    .map((part) => part.trim().replace(/^["']|["']$/g, ""))
-    .filter((part) => /^[a-z0-9 _.-]+$/i.test(part))
-    .slice(0, 4)
-    .map((part) => (/\s/.test(part) ? `"${part}"` : part))
-    .join(", ");
-}
-
-function normalizeBlockStyle(style = {}) {
-  const out = {};
-  const marginTop = normalizeCssLength(style.marginTop);
-  const marginRight = normalizeCssLength(style.marginRight);
-  const marginBottom = normalizeCssLength(style.marginBottom);
-  const marginLeft = normalizeCssLength(style.marginLeft);
-  const lineHeight = normalizeLineHeight(style.lineHeight);
-  const fontFamily = normalizeFontFamily(style.fontFamily);
-
-  if (marginTop) out.marginTop = marginTop;
-  if (marginRight) out.marginRight = marginRight;
-  if (marginBottom) out.marginBottom = marginBottom;
-  if (marginLeft) out.marginLeft = marginLeft;
-  if (lineHeight) out.lineHeight = lineHeight;
-  if (fontFamily) out.fontFamily = fontFamily;
-
-  return out;
+function normalizeFontFamily(family) {
+  const value = String(family || "").trim();
+  if (!value || value.length > 120 || !/^[\w\s,"'-]+$/.test(value)) return "";
+  return value;
 }
 
 export const OBJECT_REPLACEMENT_CHAR = "\uFFFC";
@@ -164,12 +121,22 @@ export function inlineContentToPlainText(content) {
 export function blockToIndexText(block) {
   if (!block || typeof block !== "object") return "";
 
-  if (block.type === "image" || block.type === "equation") {
+  if (block.type === "image") {
+    const caption = Array.isArray(block.captionContent)
+      ? block.captionContent
+      : [{ text: String(block.caption || "") }];
+    return OBJECT_REPLACEMENT_CHAR + inlineContentToIndexText(caption);
+  }
+
+  if (block.type === "equation") {
     return OBJECT_REPLACEMENT_CHAR;
   }
 
   if (block.type === "table") {
-    return (block.rows || [])
+    const caption = Array.isArray(block.attrs?.captionContent)
+      ? block.attrs.captionContent
+      : [{ text: String(block.attrs?.caption || "") }];
+    const rows = (block.rows || [])
       .map((row) =>
         (row.cells || [])
           .map((cell) =>
@@ -178,6 +145,7 @@ export function blockToIndexText(block) {
           .join("\t")
       )
       .join("\n");
+    return `${inlineContentToIndexText(caption)}\n${rows}`;
   }
 
   return inlineContentToIndexText(block.content);
@@ -198,7 +166,10 @@ export function blockToPlainText(block) {
   }
 
   if (block.type === "table") {
-    return (block.rows || [])
+    const caption = Array.isArray(block.attrs?.captionContent)
+      ? inlineContentToPlainText(block.attrs.captionContent)
+      : String(block.attrs?.caption || "");
+    const rows = (block.rows || [])
       .map((row) =>
         (row.cells || [])
           .map((cell) =>
@@ -207,6 +178,7 @@ export function blockToPlainText(block) {
           .join("\t")
       )
       .join("\n");
+    return `${caption}\n${rows}`;
   }
 
   return inlineContentToPlainText(block.content);
@@ -215,9 +187,11 @@ export function blockToPlainText(block) {
 export function marksKey(m) {
   if (!m || !m.type) return "";
   if (m.type === "a") return `a:${String(m.href || "")}`;
-  if (m.type === "color") return `color:${String(m.value || "")}`;
+  if (m.type === "color") return `color:${String(m.value || "")}:${m.articleOverride === true}`;
   if (m.type === "background") return `background:${String(m.value || "")}`;
-  if (m.type === "fontSize") return `fontSize:${String(m.value || "")}`;
+  if (m.type === "fontSize") return `fontSize:${String(m.value || "")}:${m.articleOverride === true}`;
+  if (m.type === "fontFamily") return `fontFamily:${String(m.value || "")}:${m.articleOverride === true}`;
+  if (m.type === "textCase") return `textCase:${String(m.value || "")}:${m.articleOverride === true}`;
   return String(m.type);
 }
 
@@ -252,7 +226,7 @@ export function normalizeMarks(marks) {
     if (m.type === "color") {
       const val = normalizeColor(m.value);
       if (!val) continue;
-      map.set(`color:${val}`, { type: "color", value: val });
+      map.set(`color:${val}`, { type: "color", value: val, ...(m.articleOverride === true ? { articleOverride: true } : {}) });
       continue;
     }
 
@@ -266,7 +240,21 @@ export function normalizeMarks(marks) {
     if (m.type === "fontSize") {
       const val = normalizeFontSize(m.value);
       if (!val) continue;
-      map.set(`fontSize:${val}`, { type: "fontSize", value: val });
+      map.set(`fontSize:${val}`, { type: "fontSize", value: val, ...(m.articleOverride === true ? { articleOverride: true } : {}) });
+      continue;
+    }
+
+    if (m.type === "fontFamily") {
+      const val = normalizeFontFamily(m.value);
+      if (!val) continue;
+      map.set(`fontFamily:${val}`, { type: "fontFamily", value: val, ...(m.articleOverride === true ? { articleOverride: true } : {}) });
+      continue;
+    }
+
+    if (m.type === "textCase") {
+      const val = String(m.value || "").trim();
+      if (!["uppercase", "lowercase", "capitalize", "proper-case"].includes(val)) continue;
+      map.set(`textCase:${val}`, { type: "textCase", value: val, ...(m.articleOverride === true ? { articleOverride: true } : {}) });
       continue;
     }
   }
@@ -294,9 +282,10 @@ export function mergeAdjacentRuns(runs) {
   for (const item of runs || []) {
     if (isInlineEquation(item)) {
       out.push({
+        ...item,
         type: "equation",
         id: String(item.id || generateRandomId("eq")),
-        display: "inline",
+        display: item.display === "block" ? "block" : "inline",
         source: String(item.source || ""),
         ast:
           item.ast && typeof item.ast === "object"
@@ -305,6 +294,7 @@ export function mergeAdjacentRuns(runs) {
                 type: "row",
                 children: [],
               },
+        marks: normalizeMarks(item.marks),
       });
 
       continue;
@@ -394,11 +384,38 @@ export function normalizeDoc(doc) {
         ? Math.max(40, Number(blk.height))
         : null;
 
+      const rotation = Number(blk.rotation);
+      blk.rotation = Number.isFinite(rotation)
+        ? ((rotation % 360) + 360) % 360
+        : 0;
+
+      const floatingPosition = blk.floatingPosition ?? blk.attrs?.floatingPosition;
+      if (floatingPosition && typeof floatingPosition === "object") {
+        const x = Number(floatingPosition.x);
+        const y = Number(floatingPosition.y);
+        if (Number.isFinite(x) && Number.isFinite(y)) {
+          blk.floatingPosition = { x: Math.round(x * 100) / 100, y: Math.round(y * 100) / 100 };
+        } else {
+          delete blk.floatingPosition;
+        }
+      } else {
+        delete blk.floatingPosition;
+      }
+
       blk.align = ["left", "center", "right"].includes(blk.align)
         ? blk.align
         : "center";
 
-      blk.wrap = ["inline", "break-text", "square-left", "square-right"].includes(blk.wrap)
+      blk.wrap = [
+        "inline",
+        "break-text",
+        "square-left",
+        "square-right",
+        "tight-left",
+        "tight-right",
+        "through-left",
+        "through-right",
+      ].includes(blk.wrap)
         ? blk.wrap
         : "break-text";
 
@@ -431,9 +448,6 @@ export function normalizeDoc(doc) {
       delete blk.level;
     }
 
-    blk.blockStyle = normalizeBlockStyle(blk.blockStyle);
-    if (!Object.keys(blk.blockStyle).length) delete blk.blockStyle;
-
     if (blk.type === "li") {
       blk.list = blk.list === "ol" ? "ol" : "ul";
       blk.indent = Number.isFinite(blk.indent) ? clamp(blk.indent, 0, 8) : 0;
@@ -460,9 +474,10 @@ export function normalizeDoc(doc) {
         blk.content.map((node) => {
           if (isInlineEquation(node)) {
             return {
+              ...node,
               type: "equation",
               id: String(node.id || generateRandomId("eq")),
-              display: "inline",
+              display: node.display === "block" ? "block" : "inline",
               source: String(node.source || ""),
               ast:
                 node.ast && typeof node.ast === "object"
@@ -471,6 +486,7 @@ export function normalizeDoc(doc) {
                       type: "row",
                       children: [],
                     },
+              marks: normalizeMarks(node.marks),
             };
           }
 
@@ -564,16 +580,33 @@ function escapeAttr(s) {
   return escapeHtml(String(s));
 }
 
-function blockStyleToCSS(style = {}) {
-  const normalized = normalizeBlockStyle(style);
-  return [
-    normalized.marginTop ? `margin-top:${escapeAttr(normalized.marginTop)}` : null,
-    normalized.marginRight ? `margin-right:${escapeAttr(normalized.marginRight)}` : null,
-    normalized.marginBottom ? `margin-bottom:${escapeAttr(normalized.marginBottom)}` : null,
-    normalized.marginLeft ? `margin-left:${escapeAttr(normalized.marginLeft)}` : null,
-    normalized.lineHeight ? `line-height:${escapeAttr(normalized.lineHeight)}` : null,
-    normalized.fontFamily ? `font-family:${escapeAttr(normalized.fontFamily)}` : null,
-  ].filter(Boolean);
+export function equationFormattingAttributes(node) {
+  const marks = normalizeMarks(node.marks) || [];
+  const styles = [];
+  const attributes = [];
+  for (const mark of marks) {
+    if (mark.type === "color") {
+      styles.push(`color:${mark.value}!important`);
+      attributes.push('data-article-color="true"');
+    }
+    if (mark.type === "fontSize") {
+      styles.push(`font-size:${mark.value}!important`);
+      attributes.push('data-article-font-size="true"');
+    }
+    if (mark.type === "background") styles.push(`background-color:${mark.value}`);
+    if (mark.type === "b") styles.push("font-weight:700!important");
+    if (mark.type === "i") styles.push("font-style:italic!important");
+  }
+  const decorations = marks.filter(mark => mark.type === "u" || mark.type === "s")
+    .map(mark => mark.type === "u" ? "underline" : "line-through");
+  if (decorations.length) styles.push(`text-decoration:${decorations.join(" ")}!important`);
+  const alignment = node.attrs?.equationAlignment || node.align;
+  if (["left", "center", "right", "justify"].includes(alignment)) {
+    styles.push(`text-align:${alignment}!important`);
+    attributes.push(`data-equation-align="${alignment}"`);
+  }
+  if (styles.length) attributes.push(`style="${escapeAttr(styles.join(";"))}"`);
+  return attributes.join(" ");
 }
 
 export function docToHTML(doc) {
@@ -582,11 +615,11 @@ export function docToHTML(doc) {
   const wrapInline = (node) => {
     if (isInlineEquation(node)) {
       const display = node.display === "block" ? "block" : "inline";
-      const mathHTML = astToMathMLHTML(node.ast);
-      return `<span class="re-equation-block re-equation-block--${display}"><math xmlns="http://www.w3.org/1998/Math/MathML" display="${display}">${mathHTML}</math></span>`;
+      const mathHTML = astToMathMLHTML(equationAstForDisplay(node.source, node.ast));
+      return `<span class="re-equation-block re-equation-block--${display}" ${equationFormattingAttributes(node)}><math xmlns="http://www.w3.org/1998/Math/MathML" display="${display}">${mathHTML}</math></span>`;
     }
 
-    let html = escapeHtml(node.text ?? "").split("\n").join("<br/>");
+    let html = escapeHtml(node.text ?? "");
     const marks = node.marks || [];
 
     const link = marks.find((m) => m.type === "a" && m.href);
@@ -627,12 +660,15 @@ export function docToHTML(doc) {
     // image
     if (b.type === "image") {
       const align = ["left", "center", "right"].includes(b.align) ? b.align : "center";
-      const width = Math.max(780, Number(b.width) || 780);
+      const width = Math.min(1600, Math.max(80, Number(b.width) || 780));
+      const caption = Array.isArray(b.captionContent)
+        ? b.captionContent.map(wrapInline).join("")
+        : escapeHtml(b.caption || "");
       blocks.push(
-        `<figure class="re-image-block re-image-block--${align}"><img src="${escapeAttr(
+        `<figure class="re-image-block" data-align="${align}" style="width:100%!important;max-width:100%!important;"><div class="re-image-media re-image-media--${align}"><img src="${escapeAttr(
           b.src
-        )}" alt="${escapeAttr(b.alt || "")}" width="${width}"/>${
-          b.caption ? `<figcaption>${escapeHtml(b.caption)}</figcaption>` : ""
+        )}" alt="${escapeAttr(b.alt || "")}" width="${width}" style="width:${width}px;max-width:100%;height:auto;margin:0;"/></div>${
+          caption ? `<figcaption>${caption}</figcaption>` : ""
         }</figure>`
       );
       i++;
@@ -642,9 +678,9 @@ export function docToHTML(doc) {
     // equation
     if (b.type === "equation") {
       const display = b.display === "inline" ? "inline" : "block";
-      const mathHTML = astToMathMLHTML(b.ast);
+      const mathHTML = astToMathMLHTML(equationAstForDisplay(b.source, b.ast));
       blocks.push(
-        `<div class="re-equation-block re-equation-block--${display}"><math xmlns="http://www.w3.org/1998/Math/MathML" display="${display}">${mathHTML}</math></div>`
+        `<div class="re-equation-block re-equation-block--${display}" ${equationFormattingAttributes(b)}><math xmlns="http://www.w3.org/1998/Math/MathML" display="${display}">${mathHTML}</math></div>`
       );
       i++;
       continue;
@@ -676,6 +712,13 @@ export function docToHTML(doc) {
         }).join("");
         return `<tr data-row-id="${escapeAttr(rowId)}">${cells}</tr>`;
       }).join("");
+      const captionRuns = Array.isArray(b.attrs?.captionContent)
+        ? b.attrs.captionContent
+        : null;
+      const caption = captionRuns
+        ? captionRuns.map(wrapInline).join("")
+        : escapeHtml(b.attrs?.caption || "");
+      if (caption) blocks.push(`<div class="re-table-caption">${caption}</div>`);
       blocks.push(`<table class="re-content-table" data-table-id="${escapeAttr(tableId)}" data-theme="${theme}" data-alignment="${alignment}"><tbody>${rows}</tbody></table>`);
       i++;
       continue;
@@ -695,12 +738,9 @@ export function docToHTML(doc) {
         const li = d.content[j];
         const align = li.align || "left";
         const indent = Number.isFinite(li.indent) ? li.indent : 0;
-        const ml = indent ? `margin-left:${indent * 24}px` : "";
-        const styles = [`text-align:${align}`, ...blockStyleToCSS(li.blockStyle), ml].filter(Boolean).join(";");
+        const ml = indent ? `margin-left:${indent * 24}px;` : "";
         const inner = (Array.isArray(li.content) ? li.content : []).map(wrapInline).join("") || "<br/>";
-        const roleAttr = li.semanticRole || li.attrs?.semanticRole || li["data-semantic-role"];
-        const roleString = roleAttr ? ` data-semantic-role="${escapeAttr(roleAttr)}"` : "";
-        items.push(`<li${roleString} style="${styles}">${inner}</li>`);
+        items.push(`<li style="text-align:${align};${ml}">${inner}</li>`);
         j++;
       }
 
@@ -712,19 +752,16 @@ export function docToHTML(doc) {
     // paragraph / heading
     const align = b.align || "left";
     const indent = Number.isFinite(b.indent) ? b.indent : 0;
-    const ml = indent ? `margin-left:${indent * 24}px` : "";
-    const styles = [`text-align:${align}`, ...blockStyleToCSS(b.blockStyle), ml].filter(Boolean).join(";");
+    const ml = indent ? `margin-left:${indent * 24}px;` : "";
     const inner = (Array.isArray(b.content) ? b.content : []).map(wrapInline).join("") || "<br/>";
-    const roleAttr = b.semanticRole || b.attrs?.semanticRole || b["data-semantic-role"];
-    const roleString = roleAttr ? ` data-semantic-role="${escapeAttr(roleAttr)}"` : "";
 
     if (b.type === "h") {
       const lvl = [1, 2, 3].includes(b.level) ? b.level : 2;
-      blocks.push(`<h${lvl}${roleString} style="${styles}">${inner}</h${lvl}>`);
+      blocks.push(`<h${lvl} style="text-align:${align};${ml}">${inner}</h${lvl}>`);
     } else if (b.type === "code") {
       blocks.push(`<pre class="re-code-block">${inner}</pre>`);
     } else {
-      blocks.push(`<p${roleString} style="${styles}">${inner}</p>`);
+      blocks.push(`<p style="text-align:${align};${ml}">${inner}</p>`);
     }
 
     i++;
@@ -732,4 +769,3 @@ export function docToHTML(doc) {
 
   return blocks.join("");
 }
-

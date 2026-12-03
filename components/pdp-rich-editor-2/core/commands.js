@@ -7,7 +7,9 @@ import {
   splitDocAtTextOffset,
   docToPlainText,
   docToIndexedText,
+  docToTextIndexMap,
   blockToIndexText,
+  inlineContentToPlainText,
   normalizeMarks,
   mergeAdjacentRuns,
   isInlineEquation,
@@ -16,6 +18,16 @@ import {
 import { createTable } from "../table/createTable";
 
 /** ---------- helpers ---------- */
+
+const PARAGRAPH_LAYOUT_ATTRIBUTES = new Set([
+  "paragraphIndentLeftMm",
+  "paragraphIndentRightMm",
+  "paragraphFirstLineIndentMm",
+  "paragraphSpacingBeforePt",
+  "paragraphSpacingAfterPt",
+]);
+const FIRST_LINE_INDENT_STEP_MM = 5;
+const MAX_FIRST_LINE_INDENT_MM = 100;
 
 function hasInlineContent(block) {
   return Array.isArray(block?.content);
@@ -33,6 +45,28 @@ function getRunsLength(runs) {
         0
       )
     : 0;
+}
+
+function getCaptionRuns(block) {
+  const content = block?.type === "image"
+    ? block.captionContent
+    : block?.attrs?.captionContent;
+  if (Array.isArray(content)) return content;
+  const caption = block?.type === "image"
+    ? block.caption
+    : block?.attrs?.caption;
+  return [{ text: String(caption || "") }];
+}
+
+function updateCaptionRuns(block, content) {
+  const caption = inlineContentToPlainText(content);
+  if (block.type === "image") {
+    return { ...block, caption, captionContent: content };
+  }
+  return {
+    ...block,
+    attrs: { ...block.attrs, caption, captionContent: content },
+  };
 }
 
 function getInlineLength(block) {
@@ -65,7 +99,7 @@ function walkTableCells(block, visitor) {
   if (!hasTableRows(block)) return;
 
   const rows = block.rows || [];
-  let pos = 0;
+  let pos = getRunsLength(getCaptionRuns(block)) + 1;
 
   for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
     const cells = Array.isArray(rows[rowIndex]?.cells) ? rows[rowIndex].cells : [];
@@ -96,6 +130,8 @@ function setMark(run, mark, on) {
   if (mark.type === "color") base = marks.filter((m) => m.type !== "color");
   else if (mark.type === "background") base = marks.filter((m) => m.type !== "background");
   else if (mark.type === "fontSize") base = marks.filter((m) => m.type !== "fontSize");
+  else if (mark.type === "fontFamily") base = marks.filter((m) => m.type !== "fontFamily");
+  else if (mark.type === "textCase") base = marks.filter((m) => m.type !== "textCase");
   else if (mark.type === "a") base = marks.filter((m) => m.type !== "a");
   else base = marks.filter((m) => m.type !== mark.type);
 
@@ -120,6 +156,11 @@ function applyMarkRangeToRuns(runs, fromInner, toInner, mark, forceOn) {
       continue;
     }
 
+    if (isInlineEquation(run)) {
+      nextRuns.push(setMark(run, mark, forceOn));
+      continue;
+    }
+
     const leftCut = Math.max(fromInner, a) - a;
     const rightCut = c - Math.min(toInner, c);
 
@@ -140,6 +181,48 @@ function applyMarkRangeToRuns(runs, fromInner, toInner, mark, forceOn) {
 }
 
 function applyMarkRangeToBlock(block, fromInner, toInner, mark, forceOn) {
+  if (block.type === "equation") return setMark(block, mark, forceOn);
+  if (block.type === "image" || block.type === "table") {
+    const captionStart = block.type === "image" ? 1 : 0;
+    const captionRuns = getCaptionRuns(block);
+    const captionLength = getRunsLength(captionRuns);
+    const overlapA = Math.max(fromInner, captionStart);
+    const overlapB = Math.min(toInner, captionStart + captionLength);
+    let nextBlock = block;
+    if (overlapB > overlapA) {
+      nextBlock = updateCaptionRuns(block, applyMarkRangeToRuns(
+        captionRuns,
+        overlapA - captionStart,
+        overlapB - captionStart,
+        mark,
+        forceOn
+      ));
+    }
+    if (block.type === "image") return nextBlock;
+
+    const nextTable = {
+      ...nextBlock,
+      rows: (block.rows || []).map((row) => ({
+        ...row,
+        cells: (row.cells || []).map((cell) => ({
+          ...cell,
+          content: cloneRuns(cell.content),
+        })),
+      })),
+    };
+
+    walkTableCells(nextTable, ({ rowIndex, cellIndex, cell, start, end }) => {
+      const cellOverlapA = Math.max(fromInner, start);
+      const cellOverlapB = Math.min(toInner, end);
+      if (cellOverlapB <= cellOverlapA) return;
+      nextTable.rows[rowIndex].cells[cellIndex] = {
+        ...cell,
+        content: applyMarkRangeToRuns(cell.content, cellOverlapA - start, cellOverlapB - start, mark, forceOn),
+      };
+    });
+    return nextTable;
+  }
+
   if (hasInlineContent(block)) {
     const newContent = applyMarkRangeToRuns(block.content, fromInner, toInner, mark, forceOn);
     return {
@@ -202,6 +285,35 @@ function rangeHasAllMarkInRuns(runs, fromInner, toInner, type) {
 }
 
 function rangeHasAllMark(block, fromInner, toInner, type) {
+  if (block.type === "equation") return runHasMark(block, type);
+  if (block.type === "image" || block.type === "table") {
+    const captionStart = block.type === "image" ? 1 : 0;
+    const captionRuns = getCaptionRuns(block);
+    const captionLength = getRunsLength(captionRuns);
+    const overlapA = Math.max(fromInner, captionStart);
+    const overlapB = Math.min(toInner, captionStart + captionLength);
+    let foundOverlap = overlapB > overlapA;
+    let allMarked = !foundOverlap || rangeHasAllMarkInRuns(
+      captionRuns,
+      overlapA - captionStart,
+      overlapB - captionStart,
+      type
+    );
+    if (block.type === "image" || !allMarked) return foundOverlap && allMarked;
+
+    walkTableCells(block, ({ cell, start, end }) => {
+      if (!allMarked) return;
+      const cellOverlapA = Math.max(fromInner, start);
+      const cellOverlapB = Math.min(toInner, end);
+      if (cellOverlapB <= cellOverlapA) return;
+      foundOverlap = true;
+      if (!rangeHasAllMarkInRuns(cell.content || [], cellOverlapA - start, cellOverlapB - start, type)) {
+        allMarked = false;
+      }
+    });
+    return foundOverlap && allMarked;
+  }
+
   if (hasInlineContent(block)) {
     return rangeHasAllMarkInRuns(block.content || [], fromInner, toInner, type);
   }
@@ -236,7 +348,11 @@ function forEachSelectedBlock(doc, selection, visitor) {
     if (!block) continue;
 
     const blockText = block.type === "table" ? docToPlainText({ type: "doc", content: [block] }) : "";
-    const blockLen = hasInlineContent(block) ? getInlineLength(block) : blockText.length;
+    const blockLen = hasInlineContent(block)
+      ? getInlineLength(block)
+      : block.type === "table"
+        ? blockText.length
+        : blockToIndexText(block).length;
     const fromInner = bi === start.blockIndex ? start.innerOffset : 0;
     const toInner = bi === end.blockIndex ? end.innerOffset : blockLen;
 
@@ -265,6 +381,11 @@ function rewriteRunsInRange(runs, fromInner, toInner, rewriteRun) {
       continue;
     }
 
+    if (isInlineEquation(run)) {
+      nextRuns.push(rewriteRun({ ...run }, run));
+      continue;
+    }
+
     const leftCut = Math.max(fromInner, a) - a;
     const rightCut = c - Math.min(toInner, c);
 
@@ -283,6 +404,45 @@ function rewriteRunsInRange(runs, fromInner, toInner, rewriteRun) {
 }
 
 function rewriteBlockRunsInRange(block, fromInner, toInner, rewriteRun) {
+  if (block.type === "image" || block.type === "table") {
+    const captionStart = block.type === "image" ? 1 : 0;
+    const captionRuns = getCaptionRuns(block);
+    const captionLength = getRunsLength(captionRuns);
+    const overlapA = Math.max(fromInner, captionStart);
+    const overlapB = Math.min(toInner, captionStart + captionLength);
+    let nextBlock = block;
+    if (overlapB > overlapA) {
+      nextBlock = updateCaptionRuns(block, rewriteRunsInRange(
+        captionRuns,
+        overlapA - captionStart,
+        overlapB - captionStart,
+        rewriteRun
+      ));
+    }
+    if (block.type === "image") return nextBlock;
+
+    const nextTable = {
+      ...nextBlock,
+      rows: (block.rows || []).map((row) => ({
+        ...row,
+        cells: (row.cells || []).map((cell) => ({
+          ...cell,
+          content: cloneRuns(cell.content),
+        })),
+      })),
+    };
+    walkTableCells(nextTable, ({ rowIndex, cellIndex, cell, start, end }) => {
+      const cellOverlapA = Math.max(fromInner, start);
+      const cellOverlapB = Math.min(toInner, end);
+      if (cellOverlapB <= cellOverlapA) return;
+      nextTable.rows[rowIndex].cells[cellIndex] = {
+        ...cell,
+        content: rewriteRunsInRange(cell.content, cellOverlapA - start, cellOverlapB - start, rewriteRun),
+      };
+    });
+    return nextTable;
+  }
+
   if (hasInlineContent(block)) {
     return {
       ...block,
@@ -319,7 +479,7 @@ function rewriteBlockRunsInRange(block, fromInner, toInner, rewriteRun) {
 
 /** ---------- COMMANDS ---------- */
 
-export function indentBlock(doc, selection, delta) {
+export function indentBlock(doc, selection, delta, defaultFirstLineIndentMm = 0) {
   const d = normalizeDoc(doc);
   const sel = ensureSelection(selection);
   const next = cloneDoc(d);
@@ -330,8 +490,29 @@ export function indentBlock(doc, selection, delta) {
   for (let bi = start.blockIndex; bi <= end.blockIndex; bi++) {
     const b = next.content[bi];
     if (!b || b.type === "table") continue;
+    if (b.type === "p") {
+      const attrs = { ...b.attrs };
+      const currentIndentMm = Number.isFinite(attrs.paragraphFirstLineIndentMm)
+        ? attrs.paragraphFirstLineIndentMm
+        : attrs.firstLineIndent === "none"
+          ? 0
+          : Number.isFinite(defaultFirstLineIndentMm)
+            ? defaultFirstLineIndentMm
+            : 0;
+      delete attrs.articleIndentOverride;
+      delete attrs.editorBlockIndent;
+      delete attrs.firstLineIndent;
+      b.indent = 0;
+      b.attrs = {
+        ...attrs,
+        paragraphLayoutOverride: true,
+        paragraphFirstLineIndentMm: Math.max(0, Math.min(MAX_FIRST_LINE_INDENT_MM, currentIndentMm + delta * FIRST_LINE_INDENT_STEP_MM)),
+      };
+      continue;
+    }
     const cur = Number.isFinite(b.indent) ? b.indent : 0;
     b.indent = Math.max(0, Math.min(8, cur + delta));
+    b.attrs = { ...b.attrs, articleIndentOverride: true };
   }
 
   return { doc: next, selection: sel };
@@ -373,9 +554,42 @@ export function setFontSize(doc, selection, size) {
   if (sel.from === sel.to) return { doc: next, selection: sel };
 
   mapSelectedBlocks(next, sel, (block, _bi, fromInner, toInner) => (
-    applyMarkRangeToBlock(block, fromInner, toInner, { type: "fontSize", value: fontSize }, true)
+    applyMarkRangeToBlock(block, fromInner, toInner, { type: "fontSize", value: fontSize, articleOverride: true }, true)
   ));
 
+  return { doc: next, selection: sel };
+}
+
+export function setFontFamily(doc, selection, family) {
+  const d = normalizeDoc(doc);
+  const sel = ensureSelection(selection);
+  const next = cloneDoc(d);
+  const fontFamily = String(family || "").trim();
+  const shouldRemove = !fontFamily || fontFamily === "__profile__";
+  if (!shouldRemove && (fontFamily.length > 120 || !/^[\w\s,"'-]+$/.test(fontFamily))) {
+    return { doc: next, selection: sel };
+  }
+  if (sel.from === sel.to) return { doc: next, selection: sel };
+
+  mapSelectedBlocks(next, sel, (block, _bi, fromInner, toInner) => (
+    applyMarkRangeToBlock(block, fromInner, toInner, { type: "fontFamily", value: fontFamily, articleOverride: true }, !shouldRemove)
+  ));
+  return { doc: next, selection: sel };
+}
+
+export function setTextCase(doc, selection, textCase) {
+  const d = normalizeDoc(doc);
+  const sel = ensureSelection(selection);
+  const next = cloneDoc(d);
+  const value = String(textCase || "").trim();
+  const allowed = new Set(["uppercase", "lowercase", "capitalize", "proper-case"]);
+  const shouldRemove = !value || value === "__profile__";
+  if (!shouldRemove && !allowed.has(value)) return { doc: next, selection: sel };
+  if (sel.from === sel.to) return { doc: next, selection: sel };
+
+  mapSelectedBlocks(next, sel, (block, _bi, fromInner, toInner) => (
+    applyMarkRangeToBlock(block, fromInner, toInner, { type: "textCase", value, articleOverride: true }, !shouldRemove)
+  ));
   return { doc: next, selection: sel };
 }
 
@@ -393,7 +607,7 @@ export function setColor(doc, selection, hex) {
   if (sel.from === sel.to) return { doc: next, selection: sel };
 
   mapSelectedBlocks(next, sel, (block, _bi, fromInner, toInner) => (
-    applyMarkRangeToBlock(block, fromInner, toInner, { type: "color", value: color }, !shouldRemove)
+    applyMarkRangeToBlock(block, fromInner, toInner, { type: "color", value: color, articleOverride: true }, !shouldRemove)
   ));
 
   return { doc: next, selection: sel };
@@ -526,7 +740,7 @@ export function setSemanticRole(doc, selection, role) {
   const sel = ensureSelection(selection);
   const next = cloneDoc(d);
   const start = splitDocAtTextOffset(next, sel.from, false);
-  const end = splitDocAtTextOffset(next, sel.to, true);
+  const end = sel.from === sel.to ? start : splitDocAtTextOffset(next, sel.to, true);
 
   for (let bi = start.blockIndex; bi <= end.blockIndex; bi++) {
     const block = next.content[bi];
@@ -549,6 +763,20 @@ export function setSemanticRole(doc, selection, role) {
   }
 
   return { doc: next, selection: sel };
+}
+
+export function getSelectedReferenceBlocks(doc, selection) {
+  const normalized = normalizeDoc(doc);
+  const sel = ensureSelection(selection);
+  const start = splitDocAtTextOffset(normalized, sel.from, false);
+  const end = sel.from === sel.to ? start : splitDocAtTextOffset(normalized, sel.to, true);
+  return normalized.content.slice(start.blockIndex, end.blockIndex + 1)
+    .filter((block) => block.semanticRole === "references")
+    .map((block) => ({
+      nodeId: block.id,
+      text: docToPlainText({ type: "doc", content: [block] }).trim(),
+    }))
+    .filter((item) => item.text);
 }
 
 export function setAlign(doc, selection, align) {
@@ -582,6 +810,37 @@ export function setAlign(doc, selection, align) {
     }
 
     block.align = a;
+    block.attrs = { ...block.attrs, articleAlignmentOverride: true };
+    if (block.type === "equation") block.attrs.equationAlignment = a;
+    for (const node of block.content || []) {
+      if (isInlineEquation(node) && node.display === "block") {
+        node.attrs = { ...node.attrs, equationAlignment: a };
+      }
+    }
+  }
+
+  return { doc: next, selection: sel };
+}
+
+export function setParagraphLayout(doc, selection, attribute, value) {
+  if (!PARAGRAPH_LAYOUT_ATTRIBUTES.has(attribute) || !Number.isFinite(value)) {
+    throw new TypeError("Invalid paragraph layout setting.");
+  }
+
+  const d = normalizeDoc(doc);
+  const sel = ensureSelection(selection);
+  const next = cloneDoc(d);
+  const start = splitDocAtTextOffset(next, sel.from, false);
+  const end = splitDocAtTextOffset(next, sel.to, true);
+
+  for (let index = start.blockIndex; index <= end.blockIndex; index += 1) {
+    const block = next.content[index];
+    if (!block || !["p", "h", "li"].includes(block.type)) continue;
+    block.attrs = {
+      ...block.attrs,
+      paragraphLayoutOverride: true,
+      [attribute]: value,
+    };
   }
 
   return { doc: next, selection: sel };
@@ -729,6 +988,218 @@ export function insertBlockAfterSelection(doc, selection, block) {
   };
 }
 
+function createAppendixNodeId() {
+  return typeof crypto !== "undefined" && crypto.randomUUID
+    ? crypto.randomUUID()
+    : `appendix_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+}
+
+function appendixLetter(index) {
+  let value = index + 1;
+  let label = "";
+  while (value > 0) {
+    value -= 1;
+    label = String.fromCharCode(65 + (value % 26)) + label;
+    value = Math.floor(value / 26);
+  }
+  return label;
+}
+
+function isAppendixHeading(block) {
+  if (block?.type !== "h" && block?.type !== "p") return false;
+  const text = inlineContentToPlainText(block.content).trim();
+  if (/^appendix\s+[a-z]\.\d+(?:\.\d+)*(?:\s|$)/i.test(text)) return false;
+  return /^appendix(?:\s+[a-z]\b)?(?:\s*[:.\-–—]\s*.*|\s+.+)?$/i.test(text);
+}
+
+function setAppendixHeadingLabel(block, label) {
+  const text = inlineContentToPlainText(block.content);
+  const match = text.match(/^(\s*)appendix(?:\s+[a-z]\b)?/i);
+  if (!match) return;
+
+  let remainingPrefixLength = match[0].length;
+  let insertedLabel = false;
+  block.content = (block.content || []).flatMap((run) => {
+    if (typeof run?.text !== "string") return [run];
+    if (!insertedLabel) {
+      const consumed = Math.min(remainingPrefixLength, run.text.length);
+      remainingPrefixLength -= consumed;
+      insertedLabel = true;
+      return [{ ...run, text: `${match[1]}${label}${run.text.slice(consumed)}` }];
+    }
+    if (!remainingPrefixLength) return [run];
+    const consumed = Math.min(remainingPrefixLength, run.text.length);
+    remainingPrefixLength -= consumed;
+    const rest = run.text.slice(consumed);
+    return rest ? [{ ...run, text: rest }] : [];
+  });
+}
+
+function labelAppendixBlocks(appendixBlocks) {
+  appendixBlocks.forEach((block, index) => {
+    const label = appendixBlocks.length === 1 ? "Appendix" : `Appendix ${appendixLetter(index)}`;
+    setAppendixHeadingLabel(block, label);
+  });
+}
+
+export function insertAppendix(doc) {
+  const next = cloneDoc(normalizeDoc(doc));
+  const referenceRoles = new Set([
+    "references",
+    "references-label",
+    "reference-source",
+    "reference-source-label",
+    "formatted-reference-entry",
+    "formatted-references-label",
+  ]);
+  let lastReferenceIndex = -1;
+  const appendixBlocks = [];
+
+  next.content.forEach((block, index) => {
+    if (referenceRoles.has(block.semanticRole || "")) lastReferenceIndex = index;
+    if (isAppendixHeading(block)) appendixBlocks.push(block);
+  });
+
+  const insertAt = appendixBlocks.length
+    ? next.content.length
+    : lastReferenceIndex >= 0
+      ? lastReferenceIndex + 1
+      : next.content.length;
+  const heading = {
+    type: "h",
+    id: createAppendixNodeId(),
+    level: 1,
+    align: "left",
+    indent: 0,
+    content: [{ text: "Appendix" }],
+  };
+  next.content.splice(insertAt, 0,
+    heading,
+    {
+      type: "p",
+      id: createAppendixNodeId(),
+      align: "left",
+      indent: 0,
+      content: [{ text: "" }],
+    },
+  );
+  appendixBlocks.push(heading);
+  labelAppendixBlocks(appendixBlocks);
+
+  const cursor = docToTextIndexMap(next).starts[insertAt + 1];
+  return {
+    doc: normalizeDoc(next),
+    selection: { from: cursor, to: cursor },
+  };
+}
+
+export function insertAppendixSection(doc) {
+  const next = cloneDoc(normalizeDoc(doc));
+  const appendixBlocks = next.content.filter(isAppendixHeading);
+  let insertAt = next.content.length;
+
+  if (!appendixBlocks.length) {
+    const heading = {
+      type: "h",
+      id: createAppendixNodeId(),
+      level: 1,
+      align: "left",
+      indent: 0,
+      content: [{ text: "Appendix" }],
+    };
+    next.content.splice(insertAt, 0, heading);
+    appendixBlocks.push(heading);
+    insertAt += 1;
+  }
+
+  next.content.splice(insertAt, 0,
+    {
+      type: "h",
+      id: createAppendixNodeId(),
+      level: 2,
+      align: "left",
+      indent: 0,
+      content: [{ text: "" }],
+    },
+    emptyParagraph(),
+  );
+  labelAppendixBlocks(appendixBlocks);
+
+  const cursor = docToTextIndexMap(next).starts[insertAt];
+  return {
+    doc: normalizeDoc(next),
+    selection: { from: cursor, to: cursor },
+  };
+}
+
+export function getAppendixDeletionTargets(doc, selection) {
+  const normalized = normalizeDoc(doc);
+  const selected = ensureSelection(selection);
+  if (selected.from >= selected.to) return [];
+
+  const content = normalized.content;
+  const starts = docToTextIndexMap(normalized).starts;
+  const referenceRoles = new Set([
+    "references",
+    "references-label",
+    "reference-source",
+    "reference-source-label",
+    "formatted-reference-entry",
+    "formatted-references-label",
+  ]);
+  const headingIndexes = content.flatMap((block, index) => isAppendixHeading(block) ? [index] : []);
+
+  return headingIndexes.flatMap((startIndex, appendixIndex) => {
+    const heading = content[startIndex];
+    const headingLevel = heading.type === "h" ? Number(heading.level) || 1 : 1;
+    let endIndex = content.length;
+    for (let index = startIndex + 1; index < content.length; index += 1) {
+      const block = content[index];
+      if (
+        isAppendixHeading(block)
+        || (block.type === "h" && (Number(block.level) || 1) <= headingLevel)
+        || referenceRoles.has(block.semanticRole || "")
+      ) {
+        endIndex = index;
+        break;
+      }
+    }
+
+    const headingStart = starts[startIndex];
+    const headingEnd = headingStart + blockToIndexText(heading).length;
+    const contentStart = starts[startIndex + 1] ?? headingEnd;
+    const contentEndIndex = endIndex - 1;
+    const contentEnd = starts[contentEndIndex] + blockToIndexText(content[contentEndIndex]).length;
+    const headingSelected = selected.from <= headingStart && selected.to >= headingEnd;
+    const contentSelected = endIndex > startIndex + 1
+      && selected.from <= contentStart
+      && selected.to >= contentEnd;
+    if (!headingSelected && !contentSelected) return [];
+
+    const label = headingIndexes.length === 1 ? "Appendix" : `Appendix ${appendixLetter(appendixIndex)}`;
+    return [{ startIndex, endIndex, startOffset: headingStart, label }];
+  });
+}
+
+export function removeAppendices(doc, selection) {
+  const next = cloneDoc(normalizeDoc(doc));
+  const targets = getAppendixDeletionTargets(next, selection);
+  if (!targets.length) return null;
+
+  const selectionStart = Math.min(...targets.map((target) => target.startOffset));
+  targets
+    .sort((left, right) => right.startIndex - left.startIndex)
+    .forEach(({ startIndex, endIndex }) => next.content.splice(startIndex, endIndex - startIndex));
+  labelAppendixBlocks(next.content.filter(isAppendixHeading));
+
+  const updated = normalizeDoc(next);
+  const cursor = Math.min(selectionStart, docToIndexedText(updated).length);
+  return {
+    doc: updated,
+    selection: { from: cursor, to: cursor },
+  };
+}
+
 export function insertImage(doc, selection, image) {
   const block = {
     type: "image",
@@ -739,6 +1210,7 @@ export function insertImage(doc, selection, image) {
     caption: String(image.caption || ""),
     width: Math.max(780, Number(image.width) || 780),
     height: Number(image.height) || null,
+    rotation: Number(image.rotation) || 0,
     align: image.align || "center",
     wrap: image.wrap || "break-text",
   };
@@ -858,7 +1330,7 @@ export function insertEquation(
         : `eq_${Math.random()
             .toString(36)
             .slice(2, 9)}`),
-    display: "inline",
+    display: equation.display === "block" ? "block" : "inline",
     source: String(equation.source || ""),
     ast: equation.ast || {
       type: "row",
@@ -924,9 +1396,16 @@ export function updateAtomicBlock(
 
     // Images and legacy top-level objects.
     if (block.id === blockId) {
+      const updatedBlock = { ...block, ...updates };
+      if (
+        block.type === "image"
+        && Object.prototype.hasOwnProperty.call(updates, "caption")
+        && !Object.prototype.hasOwnProperty.call(updates, "captionContent")
+      ) {
+        delete updatedBlock.captionContent;
+      }
       next.content[blockIndex] = {
-        ...block,
-        ...updates,
+        ...updatedBlock,
       };
 
       return {
@@ -959,6 +1438,98 @@ export function updateAtomicBlock(
   }
 
   return { doc: next };
+}
+
+export function moveAtomicBlock(doc, blockId, targetBlockId, after = false) {
+  const next = cloneDoc(normalizeDoc(doc));
+  const sourceIndex = next.content.findIndex((block) =>
+    block.id === blockId && ["image", "table"].includes(block.type)
+  );
+  if (sourceIndex < 0) return { doc: next };
+  if (targetBlockId === blockId) return { doc: next };
+
+  const [source] = next.content.splice(sourceIndex, 1);
+  if (targetBlockId == null) {
+    next.content.push(source);
+    return { doc: normalizeDoc(next) };
+  }
+
+  const targetIndex = next.content.findIndex((block) => block.id === targetBlockId);
+  if (targetIndex < 0) {
+    next.content.splice(sourceIndex, 0, source);
+    return { doc: normalizeDoc(next) };
+  }
+
+  next.content.splice(targetIndex + (after ? 1 : 0), 0, source);
+  return { doc: normalizeDoc(next) };
+}
+
+export function moveAtomicBlockToTextOffset(doc, blockId, targetBlockId, offset) {
+  const next = cloneDoc(normalizeDoc(doc));
+  const sourceIndex = next.content.findIndex((block) =>
+    block.id === blockId && ["image", "table"].includes(block.type)
+  );
+  if (sourceIndex < 0 || targetBlockId === blockId) return { doc: next };
+
+  const [source] = next.content.splice(sourceIndex, 1);
+  const targetIndex = next.content.findIndex((block) => block.id === targetBlockId);
+  if (targetIndex < 0) {
+    next.content.splice(sourceIndex, 0, source);
+    return { doc: normalizeDoc(next) };
+  }
+
+  const target = next.content[targetIndex];
+  if (!["p", "h"].includes(target.type)) {
+    next.content.splice(sourceIndex, 0, source);
+    return { doc: normalizeDoc(next) };
+  }
+
+  const content = Array.isArray(target.content) ? target.content : [];
+  const contentLength = content.reduce((length, item) => length + inlineNodeIndexLength(item), 0);
+  let remaining = Math.max(0, Math.min(contentLength, Number(offset) || 0));
+  const beforeContent = [];
+  const afterContent = [];
+
+  for (const item of content) {
+    const length = inlineNodeIndexLength(item);
+    if (remaining >= length) {
+      beforeContent.push(item);
+      remaining -= length;
+      continue;
+    }
+    if (remaining <= 0) {
+      afterContent.push(item);
+      continue;
+    }
+
+    const text = String(item.text || "");
+    beforeContent.push({ ...item, text: text.slice(0, remaining) });
+    afterContent.push({ ...item, text: text.slice(remaining) });
+    remaining = 0;
+  }
+
+  const createSplitId = () => (
+    typeof crypto !== "undefined" && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `split_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`
+  );
+  const replacement = [];
+  if (beforeContent.length) {
+    replacement.push({ ...target, content: beforeContent });
+  }
+  replacement.push(source);
+  if (afterContent.length) {
+    replacement.push({
+      ...target,
+      ...(!beforeContent.length && target.id ? { id: target.id } : { id: createSplitId() }),
+      content: afterContent,
+    });
+  } else if (!beforeContent.length) {
+    replacement.push({ ...target, content: [{ text: "" }] });
+  }
+
+  next.content.splice(targetIndex, 1, ...replacement);
+  return { doc: normalizeDoc(next) };
 }
 
 export function removeAtomicBlock(
@@ -1087,4 +1658,18 @@ export function insertText(doc, selection, text) {
       to: sel.from + text.length,
     },
   };
+}
+
+export function insertLayoutBreak(doc, selection, kind) {
+  if (kind === "text") return insertText(doc, selection, "\n");
+  if (kind !== "page" && kind !== "column") throw new Error(`Unsupported layout break: ${kind}`);
+
+  const next = cloneDoc(normalizeDoc(doc));
+  const sel = ensureSelection(selection);
+  const position = splitDocAtTextOffset(next, sel.from);
+  const block = next.content[position.blockIndex];
+  if (!block || !Array.isArray(block.content)) throw new Error("Place the cursor in a text paragraph to insert a break.");
+
+  block.attrs = { ...(block.attrs || {}), breakBefore: kind };
+  return { doc: normalizeDoc(next), selection: sel };
 }

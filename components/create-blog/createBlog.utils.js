@@ -90,12 +90,11 @@ export const toIsoWithTimezone = (dateOrString, forcedOffset = "+05:30") => {
   if (typeof dateOrString === "string") {
     const trimmed = dateOrString.trim();
 
-    // Already an ISO string with offset (e.g. 2026-09-15T18:30:00+05:30 or 2026-09-15T18:30:00Z)
-    const isoMatch = trimmed.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?)(?:([+-]\d{2}:?\d{2})|Z)$/);
-    if (isoMatch) {
-      const timePart = isoMatch[1].length === 16 ? `${isoMatch[1]}:00` : isoMatch[1];
-      const offset = isoMatch[2] ? (isoMatch[2].includes(":") ? isoMatch[2] : `${isoMatch[2].slice(0, 3)}:${isoMatch[2].slice(3)}`) : forcedOffset;
-      return `${timePart}${offset}`;
+    // Preserve the instant for ISO values that already specify a timezone,
+    // including Date#toISOString() values with fractional seconds.
+    if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)) {
+      const zonedDate = new Date(trimmed);
+      return Number.isNaN(zonedDate.getTime()) ? null : zonedDate.toISOString();
     }
 
     // datetime-local format (e.g. 2026-09-15T18:30 or 2026-09-15T18:30:00)
@@ -149,15 +148,45 @@ export const toDateTimeLocalValue = (dateOrString) => {
 /**
  * Formats an ISO string for human display in Indian Standard Time (Asia/Kolkata)
  */
+export const parseDateTimeAsUtc = (dateOrString) => {
+  if (!dateOrString) return new Date(NaN);
+  const value = String(dateOrString).trim();
+  const hasTimezone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(value);
+  return new Date(hasTimezone ? value : `${value}Z`);
+};
+
 export const formatDisplayDateTime = (dateOrString) => {
   if (!dateOrString) return "-";
-  const date = new Date(dateOrString);
+  const date = parseDateTimeAsUtc(dateOrString);
   if (Number.isNaN(date.getTime())) return String(dateOrString);
 
-  return date.toLocaleString("en-IN", {
+  return `${date.toLocaleString("en-IN", {
     timeZone: "Asia/Kolkata",
     dateStyle: "medium",
     timeStyle: "short",
     hour12: true,
-  });
+  })} IST`;
+};
+
+const SCHEDULED_LOCAL_TIME_KEY = "blogCmsScheduledLocalTimes";
+
+export const saveScheduledLocalTime = (blogId, localDateTime) => {
+  if (!blogId || !localDateTime || typeof window === "undefined") return;
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(SCHEDULED_LOCAL_TIME_KEY) || "{}");
+    saved[String(blogId)] = localDateTime;
+    window.localStorage.setItem(SCHEDULED_LOCAL_TIME_KEY, JSON.stringify(saved));
+  } catch (error) {
+    console.warn("Could not save the local scheduled display time:", error);
+  }
+};
+
+export const getScheduledLocalTime = (blogId) => {
+  if (!blogId || typeof window === "undefined") return "";
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(SCHEDULED_LOCAL_TIME_KEY) || "{}");
+    return saved[String(blogId)] || "";
+  } catch {
+    return "";
+  }
 };

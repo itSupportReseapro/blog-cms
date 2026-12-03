@@ -83,6 +83,36 @@
   padding-bottom: 0;
 }
 
+.word-import-bar {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  padding-bottom: 6px;
+}
+
+.word-import-button {
+  border: 1px solid var(--Primary);
+  border-radius: 6px;
+  padding: 6px 12px;
+  background: var(--White);
+  color: var(--Primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.word-import-button:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
+.word-import-bar > span {
+  color: var(--Text2);
+  font-size: 11px;
+}
+
 .step-two .cms-rich-editor {
   flex: 1;
   min-height: 0;

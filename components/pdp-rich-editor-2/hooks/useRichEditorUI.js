@@ -10,6 +10,7 @@ export default function useRichEditorUI() {
 
   const [imageUI, setImageUI] = useState({
     open: false,
+    editingId: null,
     file: null,
     src: "",
     alt: "",
@@ -25,6 +26,7 @@ export default function useRichEditorUI() {
     open: false,
     editingId: null,
     source: "",
+    display: "inline",
     ast: {
       type: "row",
       children: [],
@@ -41,9 +43,18 @@ export default function useRichEditorUI() {
 
   const [format, setFormat] = useState("p");
   const [align, setAlignState] = useState("left");
+  const [paragraphLayout, setParagraphLayout] = useState({
+    paragraphIndentLeftMm: 0,
+    paragraphIndentRightMm: 0,
+    paragraphFirstLineIndentMm: 0,
+    paragraphSpacingBeforePt: 0,
+    paragraphSpacingAfterPt: 8,
+  });
   const [color, setColorState] = useState("#111827");
   const [highlight, setHighlightState] = useState("#fef3c7");
   const [fontSize, setFontSizeState] = useState("16px");
+  const [fontFamily, setFontFamilyState] = useState("__profile__");
+  const [textCase, setTextCaseState] = useState("__profile__");
   const [activeMarks, setActiveMarks] = useState({
     b: false,
     i: false,
@@ -82,12 +93,18 @@ export default function useRichEditorUI() {
     setFormat,
     align,
     setAlignState,
+    paragraphLayout,
+    setParagraphLayout,
     color,
     setColorState,
     highlight,
     setHighlightState,
     fontSize,
     setFontSizeState,
+    fontFamily,
+    setFontFamilyState,
+    textCase,
+    setTextCaseState,
     activeMarks,
     setActiveMarks,
     wordCount,

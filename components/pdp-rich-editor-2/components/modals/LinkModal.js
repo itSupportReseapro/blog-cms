@@ -38,11 +38,11 @@ export default function LinkModal({ linkUI, linkInputRef, onHrefChange, onApply,
           placeholder="https://example.com"
           className="re-link-input"
           onKeyDown={(e) => {
-            if (e.key === "Enter") onApply(linkUI.href);
+            if (e.key === "Enter") onApply();
             if (e.key === "Escape") onClose();
           }}
         />
-        <button type="button" onClick={() => onApply(linkUI.href)} className="re-link-apply-btn">
+        <button type="button" onClick={onApply} className="re-link-apply-btn">
           Apply
         </button>
       </div>

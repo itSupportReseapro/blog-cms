@@ -1,5 +1,6 @@
 // math/renderMathML.js
 import React from "react";
+import katex from "katex";
 
 export function MathNode({ node, activeSlotId, onSelectSlot, onUpdateSlotText }) {
   if (!node) {
@@ -286,17 +287,37 @@ export function MathNode({ node, activeSlotId, onSelectSlot, onUpdateSlotText })
 export function EquationView({ equation, activeSlotId, onSelectSlot, onUpdateSlotText }) {
   if (!equation) return null;
   const display = equation.display === "inline" ? "inline" : "block";
+  const ast = equationAstForDisplay(equation.source, equation.ast);
+
+  if (ast?.type === "latex") {
+    return (
+      <math
+        xmlns="http://www.w3.org/1998/Math/MathML"
+        display={display}
+        dangerouslySetInnerHTML={{ __html: astToMathMLHTML(ast) }}
+      />
+    );
+  }
 
   return (
     <math xmlns="http://www.w3.org/1998/Math/MathML" display={display}>
       <MathNode
-        node={equation.ast}
+        node={ast}
         activeSlotId={activeSlotId}
         onSelectSlot={onSelectSlot}
         onUpdateSlotText={onUpdateSlotText}
       />
     </math>
   );
+}
+
+export function equationAstForDisplay(source, ast) {
+  const hasSource = String(source || "").trim().length > 0;
+  const hasEquationStructure = ast
+    && typeof ast === "object"
+    && (ast.type !== "row" || (Array.isArray(ast.children) && ast.children.length > 0));
+  if (hasEquationStructure) return ast;
+  return hasSource ? { type: "latex", value: String(source) } : ast;
 }
 
 function escapeMathML(s) {
@@ -307,10 +328,27 @@ function escapeMathML(s) {
     .replaceAll('"', "&quot;");
 }
 
+export function renderLatexMathML(source, { throwOnError = false, displayMode = false } = {}) {
+  const rendered = katex.renderToString(String(source || ""), {
+    output: "mathml",
+    displayMode,
+    throwOnError,
+    strict: false,
+  });
+  const mathML = rendered.match(/<math\b[^>]*>([\s\S]*?)<\/math>/i);
+  if (!mathML) {
+    if (throwOnError) throw new Error("Unable to render the equation as MathML.");
+    return `<mtext>${escapeMathML(source)}</mtext>`;
+  }
+  return mathML[1];
+}
+
 export function astToMathMLHTML(node) {
   if (!node) return "<mrow></mrow>";
 
   switch (node.type) {
+    case "latex":
+      return renderLatexMathML(node.value, { displayMode: true });
     case "identifier":
       return `<mi>${escapeMathML(node.value)}</mi>`;
     case "number":

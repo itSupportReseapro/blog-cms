@@ -24,6 +24,8 @@
     "axios": "^1.13.5",
     "jspdf": "^4.2.0",
     "jspdf-autotable": "^5.0.7",
+    "katex": "^0.19.1",
+    "lucide-react": "^1.86.0",
     "next": "16.2.6",
     "prop-types": "^15.8.1",
     "react": "19.2.3",

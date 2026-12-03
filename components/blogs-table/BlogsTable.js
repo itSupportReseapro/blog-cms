@@ -22,7 +22,11 @@ import {
 import DeleteBlogModal from "@/assets/modals/DeleteBlogModal/DeleteBlogModal";
 import BlogDetailsModal from "@/assets/modals/BlogDetailsModal/BlogDetailsModal";
 import ScheduleBlogModal from "@/assets/modals/ScheduleBlogModal/ScheduleBlogModal";
-import { formatDisplayDateTime } from "@/components/create-blog/createBlog.utils";
+import {
+  formatDisplayDateTime,
+  getScheduledLocalTime,
+  saveScheduledLocalTime,
+} from "@/components/create-blog/createBlog.utils";
 
 import PlusIcon from "@/assets/Images/icon/plus-icon.svg";
 
@@ -40,12 +44,12 @@ const tableActions = [
   {
     key: "publish_immediately",
     label: "Publish Immediately",
-    condition: (row) => Boolean(row.scheduledAt),
+    condition: (row) => row.status === "scheduled",
   },
   {
     key: "schedule",
     label: "Schedule",
-    condition: (row) => row.status !== "deleted",
+    condition: (row) => row.activeStatus === 1 && row.status !== "deleted",
   },
   {
     key: "unpublish",
@@ -78,10 +82,8 @@ const tableActions = [
     key: "delete",
     label: "Delete",
     condition: (row) =>
-      row.status === "published" ||
-      row.status === "unpublished" ||
-      row.status === "draft" ||
-      row.status === "created"
+      row.activeStatus === 1 &&
+      ["published", "scheduled", "unpublished", "draft", "created"].includes(row.status)
   },
   {
     key: "rollback",
@@ -129,9 +131,7 @@ function pickFirstValue(...values) {
 }
 
 function normalizeBlogRow(item, index = 0, fallbackAuthor = "") {
-  const rawStatus = String(
-    item?.blog_status || (item?.status === 1 ? "" : item?.status) || item?.post_status || ""
-  ).toLowerCase();
+  const rawStatus = String(item?.blog_status || "").trim().toLowerCase();
 
   const createdDate = pickFirstValue(
     item?.created_at,
@@ -170,17 +170,17 @@ function normalizeBlogRow(item, index = 0, fallbackAuthor = "") {
     item?.scheduledAt
   );
 
-  const isScheduled =
-    Boolean(scheduledDate) &&
-    !Number.isNaN(new Date(scheduledDate).getTime()) &&
-    new Date(scheduledDate).getTime() > Date.now();
+  const savedLocalSchedule = getScheduledLocalTime(item?.id || item?.blog_id);
+  const localScheduledDate = rawStatus === "scheduled"
+    ? savedLocalSchedule || scheduledDate
+    : scheduledDate;
+  const scheduledDisplayDate = rawStatus === "scheduled"
+    ? savedLocalSchedule || scheduledDate
+    : rawStatus === "published"
+    ? savedLocalSchedule
+    : "";
 
-  const finalStatus =
-    isScheduled && rawStatus !== "draft" && rawStatus !== "deleted"
-      ? "scheduled"
-      : statuses.includes(rawStatus)
-      ? rawStatus
-      : (rawStatus || "created");
+  const finalStatus = statuses.includes(rawStatus) ? rawStatus : (rawStatus || "created");
 
   const authorCandidates = [
     item?.author_name,
@@ -225,13 +225,16 @@ function normalizeBlogRow(item, index = 0, fallbackAuthor = "") {
     createdAt: createdDate,
     lastUpdated: updatedDate || createdDate,
     publishedAt: publishedDate,
-    scheduledAt: scheduledDate,
+    scheduledAt: localScheduledDate,
+    scheduledDisplayAt: scheduledDisplayDate || scheduledDate,
     updatedName: validUpdatedBy || "-",
     deletedAt: item?.deleted_at || item?.deletedAt || "",
     slug: item?.slug || "",
     timeToRead: item?.time_to_read ?? item?.timeToRead ?? null,
     viewCount: item?.view_count ?? item?.viewCount ?? 0,
     carouselStatus: item?.carousel_status ?? item?.carouselStatus ?? null,
+    activeStatus: Number(item?.status),
+    appId: item?.app_id ?? item?.appId ?? null,
     status: finalStatus,
   };
 }
@@ -253,7 +256,7 @@ export default function BlogsTable() {
   }, [user]);
   const [activeStatus, setActiveStatus] = useState("all");
   const { posts, loading, refetch } = useBlog({
-    status: activeStatus,
+    status: "all",
     page: 1,
     limit: 200,
     appId,
@@ -416,7 +419,7 @@ export default function BlogsTable() {
             b.modified_at ||
             b.modifiedAt ||
             row.lastUpdated,
-          status: b.blog_status || b.status || b.post_status || row.status,
+          status: b.blog_status || row.status,
           publishedAt: b.published_at || b.publishedAt || row.publishedAt,
           scheduledAt: b.scheduled_at || b.scheduledAt || row.scheduledAt,
           slug: b.slug || row.slug || "",
@@ -498,7 +501,7 @@ export default function BlogsTable() {
       minWidth: 135,
       sortable: true,
       render: (value, row) => {
-        if (row.status === "scheduled" && row.scheduledAt) {
+        if (row.status === "scheduled" && row.scheduledDisplayAt) {
           return (
             <span
               style={{
@@ -510,17 +513,17 @@ export default function BlogsTable() {
                 whiteSpace: "nowrap",
                 cursor: "pointer",
               }}
-              title={`Scheduled for ${formatDisplayDateTime(row.scheduledAt)}`}
+              title={`Scheduled for ${formatDisplayDateTime(row.scheduledDisplayAt)}`}
               onClick={() => {
                 setScheduleBlog(row);
                 setScheduleModalOpen(true);
               }}
             >
-              ⏳ {formatDisplayDateTime(row.scheduledAt)}
+              ⏳ {formatDisplayDateTime(row.scheduledDisplayAt)}
             </span>
           );
         }
-        const displayDate = value || row.publishedAt || row.scheduledAt;
+        const displayDate = row.scheduledDisplayAt || value || row.publishedAt || row.scheduledAt;
         return displayDate ? formatDisplayDateTime(displayDate) : "-";
       }
     },
@@ -666,7 +669,7 @@ export default function BlogsTable() {
         blog={scheduleBlog}
         isLoading={isActionLoading}
         onClose={() => { setScheduleModalOpen(false); setScheduleBlog(null); }}
-        onSaveSchedule={async (isoString) => {
+        onSaveSchedule={async (isoString, localDisplayTime) => {
           setIsActionLoading(true);
           try {
             await updateBlog(scheduleBlog.id, {
@@ -674,6 +677,7 @@ export default function BlogsTable() {
               scheduled_at: isoString,
               status: 1,
             });
+            saveScheduledLocalTime(scheduleBlog.id, localDisplayTime);
             await refetch();
             setScheduleModalOpen(false);
             setScheduleBlog(null);
@@ -684,7 +688,7 @@ export default function BlogsTable() {
             setIsActionLoading(false);
           }
         }}
-        onPublishImmediately={scheduleBlog?.scheduledAt ? async () => {
+        onPublishImmediately={scheduleBlog?.status === "scheduled" ? async () => {
           setIsActionLoading(true);
           try {
             await updateBlog(scheduleBlog.id, {

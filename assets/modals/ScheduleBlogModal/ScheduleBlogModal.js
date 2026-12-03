@@ -4,6 +4,7 @@ import BaseModal from "@/assets/modals/BaseModal/BaseModal";
 import PdpButton from "@/assets/buttons/button";
 import {
   formatDisplayDateTime,
+  parseDateTimeAsUtc,
 } from "@/components/create-blog/createBlog.utils";
 
 const HOURS = ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"];
@@ -33,24 +34,29 @@ function parseInitialDateTime(isoOrString) {
     };
   }
 
-  const str = String(isoOrString).trim();
-  const match = str.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})/);
-  if (match) {
-    const date = match[1];
-    const h24 = parseInt(match[2], 10);
-    const minute = match[3];
-    const period = h24 >= 12 ? "PM" : "AM";
-    const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  const scheduledDate = parseDateTimeAsUtc(isoOrString);
+  if (!Number.isNaN(scheduledDate.getTime())) {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Kolkata",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(scheduledDate);
+    const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+    const h24 = Number(values.hour);
     return {
-      date,
-      hour: String(h12).padStart(2, "0"),
-      minute,
-      period,
+      date: `${values.year}-${values.month}-${values.day}`,
+      hour: String(h24 % 12 || 12).padStart(2, "0"),
+      minute: values.minute,
+      period: h24 >= 12 ? "PM" : "AM",
     };
   }
 
   return {
-    date: today,
+    date: getTodayDateString(),
     hour: "09",
     minute: "00",
     period: "AM",
@@ -104,14 +110,14 @@ export default function ScheduleBlogModal({
       window.addSnackbar?.("Please select a date to schedule", "error");
       return;
     }
-    const isoString = buildIsoTimestamp(date, hour, minute, period);
-    const scheduledTime = new Date(isoString).getTime();
+    const localIsoString = buildIsoTimestamp(date, hour, minute, period);
+    const scheduledTime = new Date(localIsoString).getTime();
     if (Number.isNaN(scheduledTime) || scheduledTime <= Date.now()) {
       window.addSnackbar?.("Please select a future date and time", "error");
       return;
     }
 
-    onSaveSchedule(isoString);
+    onSaveSchedule(new Date(localIsoString).toISOString(), localIsoString);
   };
 
   return (

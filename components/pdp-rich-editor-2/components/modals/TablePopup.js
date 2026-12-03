@@ -321,7 +321,6 @@ export default function TablePopup({
                 <button
                   key={`${opt.h}-${opt.v}`}
                   type="button"
-                  title={opt.label}
                   className={`re-word-align-btn ${active ? "is-active" : ""}`}
                   onClick={() => {
                     setCellAlignH(opt.h);

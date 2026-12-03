@@ -25,6 +25,7 @@ import {
   toSlug,
   toIsoWithTimezone,
   formatDisplayDateTime,
+  saveScheduledLocalTime,
 } from "./createBlog.utils";
 import CreateBlogStepOne from "./CreateBlogStepOne";
 import CreateBlogStepTwo from "./CreateBlogStepTwo";
@@ -440,14 +441,14 @@ export default function CreateBlog({ blogId = null }) {
     return saved === requested || new RegExp(`^${requested.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}-\\d+$`).test(saved);
   };
 
-  const buildBlogPayload = (statusOverride) => {
+  const buildBlogPayload = (statusOverride, scheduledAtOverride) => {
     const currentUserName = resolveAuthorName();
     const originalAuthorName =
       originalBlogMeta?.authorName ||
       originalBlogMeta?.createdBy ||
       currentUserName;
 
-    const scheduledIso = toIsoWithTimezone(formData.scheduledAt);
+    const scheduledIso = toIsoWithTimezone(scheduledAtOverride ?? formData.scheduledAt);
     const scheduledTime = scheduledIso ? new Date(scheduledIso).getTime() : NaN;
     const isFutureSchedule =
       Boolean(formData.isScheduled && scheduledIso) &&
@@ -459,6 +460,8 @@ export default function CreateBlog({ blogId = null }) {
         ? "draft"
         : statusOverride === "published"
         ? "published"
+        : statusOverride === "scheduled"
+        ? "scheduled"
         : isEdit
         ? formData.blogStatus || "created"
         : isFutureSchedule
@@ -509,7 +512,12 @@ export default function CreateBlog({ blogId = null }) {
     return payload;
   };
 
-  const submitBlog = async (statusOverride, navigateOnSuccess = true) => {
+  const submitBlog = async (
+    statusOverride,
+    navigateOnSuccess = true,
+    scheduledAtOverride,
+    scheduledLocalDisplayOverride
+  ) => {
     if (!formData.title?.trim()) {
       window.addSnackbar?.("Blog title is required", "error");
       return false;
@@ -518,7 +526,7 @@ export default function CreateBlog({ blogId = null }) {
     setIsSubmitting(true);
 
     try {
-      const payload = buildBlogPayload(statusOverride);
+      const payload = buildBlogPayload(statusOverride, scheduledAtOverride);
 
       let response;
       let savedSlug = "";
@@ -557,6 +565,17 @@ export default function CreateBlog({ blogId = null }) {
       } else {
         response = await createBlog(payload);
         savedSlug = getSavedSlugFromResponse(response) || payload.slug;
+      }
+
+      if (payload.blog_status === "scheduled" && scheduledLocalDisplayOverride) {
+        const savedBlogId =
+          normalizedBlogId ||
+          response?.id ||
+          response?.data?.id ||
+          response?.data?.data?.id ||
+          response?.blog?.id ||
+          response?.data?.blog?.id;
+        saveScheduledLocalTime(savedBlogId, scheduledLocalDisplayOverride);
       }
 
       setIsDirty(false);
@@ -917,18 +936,14 @@ export default function CreateBlog({ blogId = null }) {
           scheduledAt: formData.scheduledAt,
         }}
         onClose={() => setShowScheduleModal(false)}
-        onSaveSchedule={(isoString) => {
+        onSaveSchedule={async (isoString, localDisplayTime) => {
           setFormData((prev) => ({
             ...prev,
             scheduledAt: isoString,
             isScheduled: true,
           }));
-          setIsDirty(true);
           setShowScheduleModal(false);
-          window.addSnackbar?.(
-            `Publishing scheduled for ${formatDisplayDateTime(isoString)}`,
-            "success"
-          );
+          await submitBlog("scheduled", true, isoString, localDisplayTime);
         }}
         onPublishImmediately={
           formData.scheduledAt

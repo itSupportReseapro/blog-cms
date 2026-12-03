@@ -115,7 +115,9 @@ export function astToPlainText(node) {
     case "operator":
       return node.value || "";
     case "slot":
-      return "?";
+      return node.value || "?";
+    case "latex":
+      return node.value || "";
     case "row":
       return (node.children || []).map(astToPlainText).join(" ");
     case "fraction":

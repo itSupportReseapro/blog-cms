@@ -2,6 +2,48 @@ import apiClient from "@/lib/axios";
 import { getCurrentBlogAppId } from "@/lib/blogAppContext";
 import { getCmsBaseUrl } from "@/services/cms/config";
 
+const REVIEW_APP_ID = 6;
+
+async function getBlogViewCount(blogId) {
+  const params = new URLSearchParams({
+    app_id: String(REVIEW_APP_ID),
+    entity_type: "blog",
+    entity_id: String(blogId),
+  });
+  const response = await fetch(`/api/entity-views?${params}`, {
+    credentials: "include",
+  });
+  const responseText = await response.text();
+  let result;
+  try {
+    result = responseText ? JSON.parse(responseText) : null;
+  } catch {
+    result = null;
+  }
+  if (!response.ok) {
+    const detail = result?.message || result?.error || responseText || response.statusText;
+    throw new Error(`View count request failed (${response.status}): ${detail}`);
+  }
+  const count = Number(result?.data?.view_count);
+  if (!result?.success || !Number.isFinite(count)) {
+    throw new Error("Invalid blog view count response");
+  }
+  return count;
+}
+
+export async function fetchBlogViewCounts(blogs) {
+  return Promise.all(blogs.map(async (blog) => {
+    const id = blog?.id ?? blog?.blog_id;
+    if (id === null || id === undefined || id === "") return blog;
+    try {
+      return { ...blog, view_count: await getBlogViewCount(id) };
+    } catch (error) {
+      console.error(`Failed to load Review Microservice view count for blog ${id}:`, error);
+      return blog;
+    }
+  }));
+}
+
 function buildUrl(path, appKeyOrId) {
   return `${getCmsBaseUrl(appKeyOrId)}${path}`;
 }

@@ -7,6 +7,7 @@ import {
   createSlotNode,
   astToPlainText,
 } from "../../math/equationAst";
+import { EquationView, renderLatexMathML } from "../../math/renderMathML";
 
 export default function EquationModal({ open, initialEquation, onClose, onSubmit }) {
   const createEmptyAst = () => {
@@ -18,10 +19,16 @@ export default function EquationModal({ open, initialEquation, onClose, onSubmit
   const [activeSlotId, setActiveSlotId] = useState(null);
   const [linearInput, setLinearInput] = useState("");
   const [display, setDisplay] = useState("inline");
+  const [inputMode, setInputMode] = useState("visual");
+  const [latexSource, setLatexSource] = useState("");
+  const [latexError, setLatexError] = useState("");
 
   useEffect(() => {
     if (open) {
       setDisplay(initialEquation?.display || "inline");
+      setInputMode(initialEquation?.ast?.type === "latex" ? "latex" : "visual");
+      setLatexSource(initialEquation?.source || initialEquation?.ast?.value || "");
+      setLatexError("");
 
       if (initialEquation?.ast) {
         setAst(initialEquation.ast);
@@ -319,19 +326,49 @@ export default function EquationModal({ open, initialEquation, onClose, onSubmit
     }
   };
 
+  const handleLatexSourceChange = (source) => {
+    setLatexSource(source);
+    setLatexError("");
+    if (!source.trim()) return;
+
+    try {
+      renderLatexMathML(source, { throwOnError: true });
+    } catch (error) {
+      setLatexError(error instanceof Error ? error.message : "Invalid LaTeX equation.");
+    }
+  };
+
   const handleSubmit = () => {
-    const source = astToPlainText(ast) || "Equation";
+    const source = inputMode === "latex"
+      ? latexSource.trim()
+      : astToPlainText(ast) || "Equation";
+    if (inputMode === "latex" && !source) {
+      setLatexError("Enter an equation in LaTeX.");
+      return;
+    }
+
+    let submittedAst = ast;
+    if (inputMode === "latex") {
+      try {
+        renderLatexMathML(source, { throwOnError: true });
+      } catch (error) {
+        setLatexError(error instanceof Error ? error.message : "Invalid LaTeX equation.");
+        return;
+      }
+      submittedAst = { type: "latex", value: source };
+    }
+
     onSubmit({
       id: initialEquation?.id,
       display,
       source,
-      ast,
+      ast: submittedAst,
     });
     onClose();
   };
 
   return (
-    <div className="re-modal-overlay" onClick={onClose}>
+    <div className="re-modal-overlay re-modal-overlay--equation">
       <div className="re-modal re-modal--equation" onClick={(e) => e.stopPropagation()}>
         <div className="re-modal__header">
           <h3>{initialEquation ? "Edit Equation" : "Insert Equation"}</h3>
@@ -359,33 +396,75 @@ export default function EquationModal({ open, initialEquation, onClose, onSubmit
             </button>
           </div>
 
-          <EquationCanvas
-            ast={ast}
-            activeSlotId={activeSlotId}
-            onSelectSlot={handleSelectSlot}
-            onUpdateSlotText={(id, text) => {
-              handleUpdateSlotText(id, text);
-              setLinearInput(text);
-            }}
-            linearInput={linearInput}
-            onLinearInputChange={(val) => {
-              setLinearInput(val);
-              if (activeSlotId) {
-                handleUpdateSlotText(activeSlotId, val);
-              }
-            }}
-            onKeyDown={handleKeyDown}
-            onClear={handleReset}
-          />
+          <div className="re-eq-input-modes" role="group" aria-label="Equation input mode">
+            <button
+              type="button"
+              className={["re-eq-mode-btn", inputMode === "visual" ? "is-active" : ""].filter(Boolean).join(" ")}
+              aria-pressed={inputMode === "visual"}
+              onClick={() => setInputMode("visual")}
+            >Visual builder</button>
+            <button
+              type="button"
+              className={["re-eq-mode-btn", inputMode === "latex" ? "is-active" : ""].filter(Boolean).join(" ")}
+              aria-pressed={inputMode === "latex"}
+              onClick={() => setInputMode("latex")}
+            >LaTeX input</button>
+          </div>
 
-          <EquationPalette onInsertNode={handleInsertNode} />
+          {inputMode === "latex" ? (
+            <div className="re-eq-latex-editor">
+              <label htmlFor="re-equation-latex-source">LaTeX source</label>
+              <textarea
+                id="re-equation-latex-source"
+                value={latexSource}
+                onChange={(event) => handleLatexSourceChange(event.target.value)}
+                placeholder={"f'(x) = \\lim_{h \\to 0} \\frac{f(x+h)-f(x)}{h}"}
+                rows={3}
+                spellCheck={false}
+              />
+              {latexError && <p className="re-eq-latex-error" role="alert">{latexError}</p>}
+              <div className="re-eq-canvas-box re-eq-latex-preview" aria-label="Equation preview">
+                {latexSource.trim()
+                  ? <EquationView equation={{ display, ast: { type: "latex", value: latexSource } }} />
+                  : <span>Enter LaTeX to preview the equation.</span>}
+              </div>
+            </div>
+          ) : (
+            <>
+              <EquationCanvas
+                ast={ast}
+                activeSlotId={activeSlotId}
+                onSelectSlot={handleSelectSlot}
+                onUpdateSlotText={(id, text) => {
+                  handleUpdateSlotText(id, text);
+                  setLinearInput(text);
+                }}
+                linearInput={linearInput}
+                onLinearInputChange={(val) => {
+                  setLinearInput(val);
+                  if (activeSlotId) {
+                    handleUpdateSlotText(activeSlotId, val);
+                  }
+                }}
+                onKeyDown={handleKeyDown}
+                onClear={handleReset}
+              />
+
+              <EquationPalette onInsertNode={handleInsertNode} />
+            </>
+          )}
         </div>
 
         <div className="re-modal__footer">
           <button type="button" className="re-btn re-btn--secondary" onClick={onClose}>
             Cancel
           </button>
-          <button type="button" className="re-btn re-btn--primary" onClick={handleSubmit}>
+          <button
+            type="button"
+            className="re-btn re-btn--primary"
+            onClick={handleSubmit}
+            disabled={inputMode === "latex" && (!latexSource.trim() || Boolean(latexError))}
+          >
             {initialEquation ? "Update Equation" : "Insert Equation"}
           </button>
         </div>

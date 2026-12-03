@@ -35,6 +35,11 @@ export function getSelectionOffsets(rootEl) {
   return normalize(from, to);
 }
 
+export function getAbsoluteOffsetAtPoint(rootEl, container, offset) {
+  if (!rootEl || (!rootEl.contains(container) && container !== rootEl)) return null;
+  return pointToAbs(rootEl, container, offset);
+}
+
 export function getRangeRectSafe(rootEl) {
   const sel = window.getSelection();
   if (!sel || sel.rangeCount === 0) return null;
@@ -44,6 +49,43 @@ export function getRangeRectSafe(rootEl) {
 
   const rects = r.getClientRects();
   return rects && rects.length ? rects[0] : r.getBoundingClientRect();
+}
+
+export function captureScrollPositions(element) {
+  const positions = [];
+  for (let current = element; current; current = current.parentElement) {
+    if (
+      current.scrollTop ||
+      current.scrollLeft ||
+      current.scrollHeight > current.clientHeight ||
+      current.scrollWidth > current.clientWidth
+    ) {
+      positions.push({
+        element: current,
+        left: current.scrollLeft,
+        top: current.scrollTop,
+      });
+    }
+  }
+
+  const view = element.ownerDocument?.defaultView;
+  if (view && (view.scrollX || view.scrollY)) {
+    positions.push({ view, left: view.scrollX, top: view.scrollY });
+  }
+  return positions;
+}
+
+export function restoreScrollPositions(positions) {
+  if (!Array.isArray(positions)) return;
+
+  for (const { element, view, left, top } of positions) {
+    if (view) {
+      view.scrollTo(left, top);
+    } else if (element) {
+      element.scrollLeft = left;
+      element.scrollTop = top;
+    }
+  }
 }
 
 /* ----------------- internals ----------------- */
@@ -62,30 +104,14 @@ function isAtomicNode(element) {
   );
 }
 
-function hasDirectBlockChildren(el) {
-  return Array.from(el?.children || []).some((child) => {
-    const tag = child.tagName?.toLowerCase();
-    return (
-      tag === "p" ||
-      /^h[1-6]$/.test(tag || "") ||
-      tag === "div" ||
-      tag === "blockquote" ||
-      tag === "pre" ||
-      tag === "ul" ||
-      tag === "ol" ||
-      tag === "table" ||
-      tag === "figure"
-    );
-  });
-}
-
 function isBlockNode(el) {
   if (isAtomicNode(el)) return true;
   const t = el?.tagName?.toLowerCase();
   return (
     t === "p" ||
-    /^h[1-6]$/.test(t || "") ||
-    ((t === "div" || t === "blockquote") && !hasDirectBlockChildren(el)) ||
+    t === "h1" ||
+    t === "h2" ||
+    t === "h3" ||
     t === "pre" ||
     t === "li" ||
     t === "td" ||
@@ -96,30 +122,31 @@ function isBlockNode(el) {
 
 function getSegments(rootEl) {
   const segments = [];
+  const topChildren = Array.from(rootEl.children || []).filter((element) => !element.hasAttribute("data-re-page-break"));
 
-  const appendSegments = (children, isTopLevel = false) => {
-    for (let i = 0; i < children.length; i++) {
-      const child = children[i];
+  for (let i = 0; i < topChildren.length; i++) {
+    const child = topChildren[i];
     const tag = child.tagName?.toLowerCase();
-      const isLast = i === children.length - 1;
+    const isLastTopLevel = i === topChildren.length - 1;
 
     if (isAtomicNode(child)) {
+      const caption = child.querySelector?.("[data-visual-caption-content]") || null;
       segments.push({
         node: child,
         length: 1,
-          sepAfter: !isLast ? 1 : 0,
+        sepAfter: caption ? 0 : (!isLastTopLevel ? 1 : 0),
         atomic: true,
       });
+      if (caption) {
+        segments.push({
+          node: caption,
+          length: getBlockTextLength(caption),
+          sepAfter: !isLastTopLevel ? 1 : 0,
+          visualCaption: true,
+        });
+      }
       continue;
     }
-
-      if ((tag === "div" || tag === "blockquote") && hasDirectBlockChildren(child)) {
-        appendSegments(Array.from(child.children || []), false);
-        if (!isLast && segments.length) {
-          segments[segments.length - 1].sepAfter = Math.max(segments[segments.length - 1].sepAfter || 0, 1);
-        }
-        continue;
-      }
 
     if (tag === "ul" || tag === "ol") {
       const lis = Array.from(child.querySelectorAll(":scope > li"));
@@ -129,14 +156,28 @@ function getSegments(rootEl) {
         segments.push({
           node: li,
           length: getBlockTextLength(li),
-            sepAfter: !isLastLi ? 1 : (!isLast ? 1 : 0),
+          sepAfter: !isLastLi ? 1 : (!isLastTopLevel ? 1 : 0),
+        });
+      }
+      continue;
+    }
+
+    if (tag === "div" && child.classList.contains("re-table-caption")) {
+      const caption = child.querySelector("[data-visual-caption-content]");
+      if (caption) {
+        segments.push({
+          node: caption,
+          length: getBlockTextLength(caption),
+          sepAfter: 1,
+          visualCaption: true,
         });
       }
       continue;
     }
 
     if (tag === "table") {
-      const rows = Array.from(child.querySelectorAll(":scope > tbody > tr, :scope > tr"));
+      const rows = Array.from(child.querySelectorAll("tr"))
+        .filter((row) => row.closest("table") === child);
       for (let ri = 0; ri < rows.length; ri++) {
         const cells = Array.from(rows[ri].querySelectorAll(":scope > td, :scope > th"));
         for (let ci = 0; ci < cells.length; ci++) {
@@ -145,7 +186,7 @@ function getSegments(rootEl) {
           let sepAfter = 0;
           if (!isLastCell) sepAfter = 1; // tab
           else if (!isLastRow) sepAfter = 1; // row newline
-            else if (!isLast) sepAfter = 1; // block newline after table
+          else if (!isLastTopLevel) sepAfter = 1; // block newline after table
 
           segments.push({
             node: cells[ci],
@@ -161,13 +202,10 @@ function getSegments(rootEl) {
       segments.push({
         node: child,
         length: getBlockTextLength(child),
-          sepAfter: !isLast ? 1 : 0,
+        sepAfter: !isLastTopLevel ? 1 : 0,
       });
     }
   }
-  };
-
-  appendSegments(Array.from(rootEl.children || []), true);
 
   return segments;
 }
@@ -175,17 +213,19 @@ function getSegments(rootEl) {
 function findContainingBlock(rootEl, node) {
   const segments = getSegments(rootEl);
 
-  for (const segment of segments) {
-    if (segment.node === node) {
-      return segment.node;
-    }
+  const exactSegment = segments.find((segment) => segment.node === node);
+  if (exactSegment) return exactSegment.node;
 
+  let innermostSegment = null;
+  for (const segment of segments) {
     if (segment.node?.contains?.(node)) {
-      return segment.node;
+      if (!innermostSegment || innermostSegment.node.contains(segment.node)) {
+        innermostSegment = segment;
+      }
     }
   }
 
-  return null;
+  return innermostSegment?.node || null;
 }
 
 function getFirstBlockFromNode(node) {
@@ -200,7 +240,7 @@ function getFirstBlockFromNode(node) {
     return node.querySelector("td, th");
   }
 
-  return node.querySelector("p, h1, h2, h3, h4, h5, h6, div, blockquote, pre, li, td, th, figure");
+  return   node.querySelector("p, h1, h2, h3, pre, li, td, th, figure, .re-table-caption [data-visual-caption-content]");
 }
 
 function getLastBlockFromNode(node) {
@@ -226,7 +266,7 @@ function getLastBlockFromNode(node) {
   } else {
     matchingBlocks = Array.from(
       node.querySelectorAll(
-        "p, h1, h2, h3, h4, h5, h6, div, blockquote, pre, li, td, th, figure"
+        "p, h1, h2, h3, pre, li, td, th, figure"
       )
     );
   }
@@ -266,6 +306,10 @@ function measureNodeClean(node) {
 
   if (node.nodeType !== Node.ELEMENT_NODE) {
     return 0;
+  }
+
+  if (node.tagName?.toLowerCase() === "br") {
+    return 1;
   }
 
   /*
@@ -346,6 +390,11 @@ function getOffsetWithinPointClean(
     }
 
     if (node.nodeType !== Node.ELEMENT_NODE) {
+      return;
+    }
+
+    if (node.tagName?.toLowerCase() === "br") {
+      total += 1;
       return;
     }
 
@@ -434,9 +483,16 @@ export function setSelectionOffsets(rootEl, from, to) {
   const absToPoint = (abs) => {
     let pos = Math.max(0, Number.isFinite(abs) ? abs : 0);
 
-    for (const seg of segments) {
+    for (let index = 0; index < segments.length; index++) {
+      const seg = segments[index];
       const len = seg.length;
-      if (pos <= len) return { node: seg.node, innerOffset: pos, atomic: seg.atomic };
+      if (pos <= len) {
+        const next = segments[index + 1];
+        if (pos === len && seg.atomic && next?.visualCaption) {
+          return { node: next.node, innerOffset: 0 };
+        }
+        return { node: seg.node, innerOffset: pos, atomic: seg.atomic };
+      }
 
       pos -= len;
       if (seg.sepAfter) {
@@ -503,6 +559,28 @@ export function setSelectionOffsets(rootEl, from, to) {
           }
 
           if (remaining <= 1) {
+            return {
+              node: parent,
+              offset: index + 1,
+            };
+          }
+
+          remaining -= 1;
+          continue;
+        }
+
+        if (
+          child.nodeType === Node.ELEMENT_NODE &&
+          child.tagName?.toLowerCase() === "br"
+        ) {
+          if (remaining === 0) {
+            return {
+              node: parent,
+              offset: index,
+            };
+          }
+
+          if (remaining === 1) {
             return {
               node: parent,
               offset: index + 1,

@@ -1,5 +1,6 @@
-import React, { useState } from "react";
-import { uploadCmsAsset } from "@/services/cms.service";
+// ImageModal.js
+import React, { useEffect, useState } from "react";
+import { imageFileFromUrl } from "@/lib/image-import";
 
 const ALLOWED_IMAGE_TYPES = [
   "image/jpeg",
@@ -13,25 +14,15 @@ export function validateImage(file) {
   if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
     throw new Error("Unsupported image format. Please select JPEG, PNG, WebP, or GIF.");
   }
+  if (!file.size) {
+    throw new Error("The selected image is empty.");
+  }
   if (file.size > 10 * 1024 * 1024) {
     throw new Error("Image must be smaller than 10 MB.");
   }
 }
 
-async function defaultUploadImage(file) {
-  const result = await uploadCmsAsset(file);
-  const resolvedUrl = result?.url || result?.rawUrl;
-  if (!resolvedUrl) {
-    throw new Error("Upload succeeded but no image URL was returned.");
-  }
-  return {
-    src: resolvedUrl,
-    url: resolvedUrl,
-    width: 780,
-  };
-}
-
-export default function ImageModal({ open, onClose, onSubmit, onUploadImage }) {
+export default function ImageModal({ open, image, onClose, onSubmit, onUploadImage }) {
   const [tab, setTab] = useState("file"); // "file" | "url"
   const [file, setFile] = useState(null);
   const [url, setUrl] = useState("");
@@ -43,6 +34,21 @@ export default function ImageModal({ open, onClose, onSubmit, onUploadImage }) {
 
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
+  const isEditing = Boolean(image?.editingId);
+
+  useEffect(() => {
+    if (!open) return;
+    setTab(isEditing || image?.source === "url" ? "url" : "file");
+    setFile(null);
+    setUrl(isEditing ? image?.src || "" : "");
+    setAlt(image?.alt || "");
+    setCaption(image?.caption || "");
+    setWidth(image?.width || 780);
+    setAlign(image?.align || "center");
+    setWrap(image?.wrap || "break-text");
+    setUploading(false);
+    setError("");
+  }, [open, image?.editingId]);
 
   if (!open) return null;
 
@@ -50,58 +56,61 @@ export default function ImageModal({ open, onClose, onSubmit, onUploadImage }) {
     e.preventDefault();
     setError("");
 
-    if (tab === "file") {
-      if (!file) {
-        setError("Please choose an image file to upload.");
-        return;
-      }
-
-      try {
+    try {
+      let src = isEditing ? image?.src || "" : "";
+      let uploaded = null;
+      if (!isEditing && tab === "file" && file) {
         validateImage(file);
         setUploading(true);
-
-        const uploader = typeof onUploadImage === "function" ? onUploadImage : defaultUploadImage;
-        const result = await uploader(file);
-        const resolvedSrc = typeof result === "string" ? result : (result?.src || result?.url || result?.rawUrl || "");
-
-        if (!resolvedSrc) {
-          throw new Error("Failed to get image URL after upload.");
+        if (typeof onUploadImage === "function") {
+          uploaded = await onUploadImage(file);
+        } else {
+          uploaded = { src: URL.createObjectURL(file), width: 780 };
         }
-
-        onSubmit({
-          src: resolvedSrc,
-          id: result?.id,
-          alt,
-          caption,
-          width: Math.max(780, Number(width) || result?.width || 780),
-          align,
-          wrap,
-        });
-
-        resetForm();
-        onClose();
-      } catch (err) {
-        setError(err.message || "Failed to process image file.");
-      } finally {
-        setUploading(false);
+        src = uploaded?.src || "";
+      } else if (!isEditing && tab === "file") {
+        setError("Please choose an image file to upload.");
+        return;
+      } else if (!isEditing) {
+        src = url.trim();
+        if (typeof onUploadImage === "function") {
+          setUploading(true);
+          const remoteFile = await imageFileFromUrl(src);
+          validateImage(remoteFile);
+          uploaded = await onUploadImage(remoteFile);
+          src = uploaded?.src || "";
+        }
+      } else if (typeof onUploadImage === "function" && /^https?:\/\//i.test(src)) {
+        setUploading(true);
+        const remoteFile = await imageFileFromUrl(src);
+        validateImage(remoteFile);
+        uploaded = await onUploadImage(remoteFile);
+        src = uploaded?.src || "";
       }
-    } else {
-      if (!url.trim()) {
-        setError("Please enter a valid image URL.");
+
+      if (!src) {
+        setError(tab === "url" ? "Please enter a valid image URL." : "Image source is missing.");
         return;
       }
 
       onSubmit({
-        src: url.trim(),
+        ...(!isEditing && uploaded?.id ? { id: uploaded.id } : {}),
+        src,
         alt,
         caption,
-        width: Math.max(780, Number(width) || 780),
+        width: isEditing
+          ? Math.min(1600, Math.max(80, Number(width) || 780))
+          : Math.max(780, Number(width) || uploaded?.width || 780),
         align,
         wrap,
       });
 
-      resetForm();
+      if (!isEditing) resetForm();
       onClose();
+    } catch (err) {
+      setError(err.message || "Failed to process image.");
+    } finally {
+      setUploading(false);
     }
   };
 
@@ -117,10 +126,10 @@ export default function ImageModal({ open, onClose, onSubmit, onUploadImage }) {
   };
 
   return (
-    <div className="re-modal-overlay" onClick={onClose}>
-      <div className="re-modal" onClick={(e) => e.stopPropagation()}>
+    <div className="re-modal-overlay" onClick={isEditing ? undefined : onClose}>
+      <div className="re-modal re-modal--image" onClick={(e) => e.stopPropagation()}>
         <div className="re-modal__header">
-          <h3>Insert Image</h3>
+        <h3>{isEditing ? "Edit Image" : "Insert Image"}</h3>
           <button type="button" className="re-modal__close" onClick={onClose}>
             ✕
           </button>
@@ -130,49 +139,54 @@ export default function ImageModal({ open, onClose, onSubmit, onUploadImage }) {
           <div className="re-modal__body">
             {error && <div className="re-modal__error">{error}</div>}
 
-            <div className="re-modal__tabs">
-              <button
-                type="button"
-                className={["re-modal__tab", tab === "file" ? "is-active" : ""].filter(Boolean).join(" ")}
-                onClick={() => setTab("file")}
-              >
-                Upload File
-              </button>
-              <button
-                type="button"
-                className={["re-modal__tab", tab === "url" ? "is-active" : ""].filter(Boolean).join(" ")}
-                onClick={() => setTab("url")}
-              >
-                Image URL
-              </button>
-            </div>
+            {!isEditing && (
+              <>
+                <div className="re-modal__tabs">
+                  <button
+                    type="button"
+                    className={["re-modal__tab", tab === "file" ? "is-active" : ""].filter(Boolean).join(" ")}
+                    onClick={() => setTab("file")}
+                  >
+                    Upload File
+                  </button>
+                  <button
+                    type="button"
+                    className={["re-modal__tab", tab === "url" ? "is-active" : ""].filter(Boolean).join(" ")}
+                    onClick={() => setTab("url")}
+                  >
+                    Image URL
+                  </button>
+                </div>
 
-            {tab === "file" ? (
-              <div className="re-form-group">
-                <label>Choose File (Max 10MB)</label>
-                <input
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp,image/gif"
-                  onChange={(e) => {
-                    const selected = e.target.files?.[0];
-                    if (selected) {
-                      setFile(selected);
-                      setError("");
-                    }
-                  }}
-                />
-                {file && <span className="re-form-hint">{file.name} ({Math.round(file.size / 1024)} KB)</span>}
-              </div>
-            ) : (
-              <div className="re-form-group">
-                <label>Image URL</label>
-                <input
-                  type="url"
-                  placeholder="https://example.com/image.png"
-                  value={url}
-                  onChange={(e) => setUrl(e.target.value)}
-                />
-              </div>
+                {tab === "file" ? (
+                  <div className="re-form-group" key="image-file-source">
+                    <label>Choose File (Max 10MB)</label>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,image/gif"
+                      onChange={(e) => {
+                        const selected = e.target.files?.[0];
+                        if (selected) {
+                          setFile(selected);
+                          setError("");
+                        }
+                      }}
+                    />
+                    {file && <span className="re-form-hint">{file.name} ({Math.round(file.size / 1024)} KB)</span>}
+                  </div>
+                ) : (
+                  <div className="re-form-group" key="image-url-source">
+                    <label>Image URL</label>
+                    <input
+                      type="url"
+                      placeholder="https://example.com/image.png"
+                      value={url}
+                      onChange={(e) => setUrl(e.target.value)}
+                    />
+                    {typeof onUploadImage === "function" && <span className="re-form-hint">The image will be saved in this article&apos;s repository. If the host blocks importing it, upload the image file instead.</span>}
+                  </div>
+                )}
+              </>
             )}
 
             <div className="re-form-group">
@@ -219,11 +233,13 @@ export default function ImageModal({ open, onClose, onSubmit, onUploadImage }) {
           </div>
 
           <div className="re-modal__footer">
-            <button type="button" className="re-btn re-btn--secondary" onClick={onClose}>
-              Cancel
-            </button>
+            {!isEditing && (
+              <button type="button" className="re-btn re-btn--secondary" onClick={onClose}>
+                Cancel
+              </button>
+            )}
             <button type="submit" className="re-btn re-btn--primary" disabled={uploading}>
-              {uploading ? "Uploading..." : "Insert Image"}
+              {uploading ? "Uploading..." : isEditing ? "Update Image" : "Insert Image"}
             </button>
           </div>
         </form>
